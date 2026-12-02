@@ -6,6 +6,23 @@ Chạy trên Windows, Linux, macOS, Raspberry Pi, Docker và Home Assistant OS.
 DrayPulse là bản "anh em" của **NetPulse** (giám sát MikroTik): giữ nguyên lõi cảnh báo, giao diện, sơ đồ mạng,
 Telegram/Zalo và trợ lý AI, nhưng lớp đọc router được viết lại cho **DrayTek Vigor (DrayOS 3.9 / 4.x)**.
 
+## Ảnh chụp màn hình
+
+<sub>Chụp từ chế độ <code>-demo</code> (Vigor2927 ảo).</sub>
+
+<p align="center"><img src="docs/screenshots/tong-quan-router.png" alt="Tổng quan router Vigor: CPU, RAM, session NAT, biểu đồ lưu lượng"><br><sub>Tổng quan router Vigor: CPU, RAM, session NAT, biểu đồ lưu lượng</sub></p>
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/wan.png" alt="WAN: link, Internet, ping, IP public, wan status"><br><sub>WAN: link, Internet, ping, IP public, wan status</sub></td>
+<td width="50%"><img src="docs/screenshots/thiet-bi.png" alt="Thiết bị theo dõi: ping, độ sẵn sàng 24 giờ"><br><sub>Thiết bị theo dõi: ping, độ sẵn sàng 24 giờ</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/so-do-mang.png" alt="Sơ đồ mạng kéo thả"><br><sub>Sơ đồ mạng kéo thả</sub></td>
+<td width="50%"><img src="docs/screenshots/kiem-tra-ai.png" alt="Kiểm tra bảo mật & hiệu suất, kèm cách khắc phục"><br><sub>Kiểm tra bảo mật & hiệu suất, kèm cách khắc phục</sub></td>
+</tr>
+</table>
+
 ## Tính năng
 
 - **Ba cách đọc router, bổ sung cho nhau**
