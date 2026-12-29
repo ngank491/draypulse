@@ -36,6 +36,8 @@ const (
 	oidDTTemp     = "1.3.6.1.4.1.7367.1.1.0"
 	oidHrCPU      = "1.3.6.1.2.1.25.3.3.1.2" // hrProcessorLoad, DrayOS uses index .0
 	oidDTVPN      = "1.3.6.1.4.1.7367.2.1"   // all connected VPNs
+	oidDTVPNLan   = "1.3.6.1.4.1.7367.2.2.1" // LAN-to-LAN profiles, connected or not
+	oidDTVPNDial  = "1.3.6.1.4.1.7367.2.3.1" // dial-in profiles, connected or not
 )
 
 // DrayOpts holds the DrayTek-specific connection settings of a router.
@@ -72,6 +74,7 @@ type draytekSource struct {
 	cliAt    time.Time
 	cliOut   map[string]string
 	cliErr   error
+	vpnNets  map[string]vpnNet // VPN profile ("index name") → remote network
 	ifNames  map[string]string // ifIndex → name, refreshed with every interface read
 	model    string
 	access   Row // how DrayPulse connects (for the audit; no secrets)
@@ -583,9 +586,12 @@ func (d *draytekSource) wanList(ctx context.Context) ([]Row, error) {
 }
 
 // vpns reads connected VPN sessions from DRAYTEK-MIB (7367.2.1.<col>.<row>).
+// Some firmware has no VPN table at all (Vigor2926 plus 4.4.3): then the
+// LAN-to-LAN profiles are read through the CLI. An empty, non-nil result means
+// "no VPN connected"; errNotSupported means it cannot be known.
 func (d *draytekSource) vpns(ctx context.Context) ([]Row, error) {
 	if d.snmp == nil {
-		return nil, errNotSupported
+		return d.vpnsCLI(ctx)
 	}
 	tbl, err := d.snmp.walkTable(ctx, map[string]string{
 		"name": oidDTVPN + ".3", "type": oidDTVPN + ".4", "ip": oidDTVPN + ".5", "wan": oidDTVPN + ".6",
@@ -601,11 +607,101 @@ func (d *draytekSource) vpns(ctx context.Context) ([]Row, error) {
 		}
 	}
 	sort.Slice(idx, func(i, j int) bool { return idxLess(idx[i], idx[j]) })
-	var rows []Row
+	if len(idx) == 0 {
+		prof, err := d.snmp.walkTable(ctx, map[string]string{"lan": oidDTVPNLan + ".3", "dial": oidDTVPNDial + ".3"})
+		if err != nil {
+			return nil, err
+		}
+		if len(prof) == 0 {
+			return d.vpnsCLI(ctx)
+		}
+	}
+	rows := []Row{}
 	for _, k := range idx {
 		r := tbl[k]
 		rows = append(rows, Row{"name": r["name"].Str, "service": r["type"].Str, "caller-id": r["ip"].Str, "address": r["subnet"].Str,
 			"uptime": r["up"].Str, "interface": normWAN(r["wan"].Str), "tx-rate": r["txr"].Str, "rx-rate": r["rxr"].Str})
+	}
+	return rows, nil
+}
+
+type vpnNet struct {
+	net string
+	at  time.Time
+}
+
+// vpnNetTTL is how long the network of a VPN profile is remembered.
+const vpnNetTTL = 10 * time.Minute
+
+// vpnsCLI reads the LAN-to-LAN profiles that are online ("vpn list"), their
+// remote network ("vpn list <n> net") and the peer from the routing table.
+// The CLI does not tell the VPN type, speed or uptime, nor dial-in users.
+func (d *draytekSource) vpnsCLI(ctx context.Context) ([]Row, error) {
+	if d.cli == nil {
+		return nil, errNotSupported
+	}
+	out, err := d.cli.Run(ctx, "vpn list")
+	if err != nil {
+		return nil, err
+	}
+	profs, ok := parseVPNList(out["vpn list"])
+	if !ok {
+		return nil, errNotSupported
+	}
+	rows := []Row{}
+	var online []vpnProfile
+	for _, p := range profs {
+		if p.Online {
+			online = append(online, p)
+		}
+	}
+	if len(online) == 0 {
+		return rows, nil
+	}
+	const routeCmd = "ip route status"
+	cmds := []string{routeCmd}
+	key := func(p vpnProfile) string { return p.Index + " " + p.Name }
+	d.mu.Lock()
+	nets := map[string]string{}
+	for _, p := range online {
+		if n, ok := d.vpnNets[key(p)]; ok && time.Since(n.at) < vpnNetTTL {
+			nets[key(p)] = n.net
+		} else {
+			cmds = append(cmds, "vpn list "+p.Index+" net")
+		}
+	}
+	d.mu.Unlock()
+	if out, err = d.cli.Run(ctx, cmds...); err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	if d.vpnNets == nil {
+		d.vpnNets = map[string]vpnNet{}
+	}
+	for _, p := range online {
+		if text, ok := out["vpn list "+p.Index+" net"]; ok {
+			nets[key(p)] = parseVPNNet(text)
+			d.vpnNets[key(p)] = vpnNet{nets[key(p)], time.Now()}
+		}
+	}
+	d.mu.Unlock()
+	routes := parseVPNRoutes(out[routeCmd])
+	for _, p := range online {
+		r := Row{"name": p.Name + " (lan2lan)", "address": nets[key(p)]}
+		// the VPN-<n> of the routing table is not the profile number: match by network
+		for _, rt := range routes {
+			if rt.Net != r["address"] {
+				continue
+			}
+			r["caller-id"] = rt.Via
+			for _, o := range routes { // further networks behind the same VPN
+				if o.If == rt.If && o.Net != rt.Net {
+					r["address"] += ", " + o.Net
+				}
+			}
+			break
+		}
+		rows = append(rows, r)
 	}
 	return rows, nil
 }

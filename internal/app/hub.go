@@ -838,7 +838,11 @@ func (h *Hub) observeSection(rs *RState, name string, rows []Row, now int64) {
 	if sec == nil {
 		return
 	}
+	unknown := rows == nil && name == "ppp_active" // not "no VPN": the router does not tell
 	rows = cleanRows(rows, sec.Props)
+	if unknown {
+		rows = nil
+	}
 	rs.mu.Lock()
 	var eff effects
 	if name == "vlan" {

@@ -1160,17 +1160,17 @@ function tabVlan(id) {
 function tabPpp(id) {
   let a;
   return {
-    mount(el) { a = tablePanel('VPN đang kết nối', 'vpn'); el.append(h('div', { class: 'stack' }, a.el, h('p', { class: 'hint' }, 'Đọc qua SNMP (DRAYTEK-MIB) mỗi phút: LAN-to-LAN và Remote Dial-in (SSL, IPsec, WireGuard, OpenVPN, PPTP, L2TP…). Sự kiện VPN kết nối/ngắt được ghi khi router gửi syslog về DrayPulse.'))); },
+    mount(el) { a = tablePanel('VPN đang kết nối', 'vpn'); el.append(h('div', { class: 'stack' }, a.el, h('p', { class: 'hint' }, 'Đọc qua SNMP mỗi phút: LAN-to-LAN và Remote Dial-in (SSL, IPsec, WireGuard, OpenVPN, PPTP, L2TP…). Router không có bảng VPN trong SNMP (ví dụ Vigor2926 plus) được đọc qua Telnet/SSH: chỉ thấy VPN LAN-to-LAN, không có kiểu, WAN, tốc độ và thời gian nối. Sự kiện VPN kết nối/ngắt được ghi khi router gửi syslog về DrayPulse.'))); },
     update(v) {
       a.draw([
         { t: 'Profile / tài khoản', v: x => x.name, r: x => h('b', null, x.name) },
         { t: 'Kiểu', v: x => x.service, r: x => /PPTP/i.test(x.service || '') ? badge('waiting', x.service) : x.service || '–' },
         { t: 'IP phía kia', v: x => ipKey(x['caller-id'] || ''), r: x => h('span', { class: 'mono' }, x['caller-id'] || '–') },
         { t: 'Mạng phía kia', v: x => x.address, r: x => h('span', { class: 'mono small' }, x.address || '–') },
-        { t: 'Qua WAN', v: x => x.interface },
-        { t: 'Tốc độ ra/vào', num: true, v: x => +x['tx-rate'] + +x['rx-rate'], r: x => x['tx-rate'] ? fmtBps(+x['tx-rate'] * 8) + ' / ' + fmtBps(+x['rx-rate'] * 8) : '–' },
+        { t: 'Qua WAN', v: x => x.interface, r: x => x.interface || '–' },
+        { t: 'Tốc độ ra/vào', num: true, v: x => (+x['tx-rate'] || 0) + (+x['rx-rate'] || 0), r: x => x['tx-rate'] ? fmtBps(+x['tx-rate'] * 8) + ' / ' + fmtBps(+x['rx-rate'] * 8) : '–' },
         { t: 'Thời gian', num: true, v: x => rosSec(x.uptime), r: x => x.uptime ? fmtDur(rosSec(x.uptime)) : '–' },
-      ], v.sections.ppp_active || [], { empty: v.sections.ppp_active ? 'Không có VPN nào đang kết nối.' : 'Chưa đọc được bảng VPN (cần SNMP).' });
+      ], v.sections.ppp_active || [], { empty: v.sections.ppp_active ? 'Không có VPN nào đang kết nối.' : 'Router không cung cấp danh sách VPN qua SNMP. Bật Telnet/SSH trong Router → Sửa để đọc VPN LAN-to-LAN.' });
     },
   };
 }
@@ -1832,7 +1832,7 @@ function routerForm(r, view, sys) {
   const v3Box = h('div', { class: 'form full' }, field('User SNMPv3', v3user), field('Xác thực', authProto), field('Mật khẩu xác thực', authPass), field('Mã hoá', privProto), field('Mật khẩu mã hoá', privPass));
   const snmpBox = h('div', { class: 'form full' }, field('Phiên bản SNMP', snmpVer), field('Cổng SNMP', snmpPort), v2Box, v3Box,
     h('p', { class: 'hint full' }, 'SNMP cho CPU, RAM, uptime, model/firmware, lưu lượng từng cổng/WAN và danh sách VPN đang kết nối.'));
-  const diagSel = h('select', { class: 'inline' }, ['sys version', 'wan status', 'show status', 'ip arp status', 'srv dhcp status', 'vlan status', 'show lan', 'sys iface', 'ip bindmac show', 'mngt rmtcfg status', 'ip dhcpc status', 'show session', 'ip session status', 'ip session show', 'ip dataflowmonitor status'].map(c => h('option', { value: c }, c)));
+  const diagSel = h('select', { class: 'inline' }, ['sys version', 'wan status', 'show status', 'ip arp status', 'srv dhcp status', 'vlan status', 'show lan', 'sys iface', 'ip bindmac show', 'mngt rmtcfg status', 'ip dhcpc status', 'show session', 'vpn list', 'ip route status', 'ip session status', 'ip session show', 'ip dataflowmonitor status'].map(c => h('option', { value: c }, c)));
   const diagOut = h('pre', { class: 'small hidden' });
   const diagBox = isNew ? null : h('div', { class: 'full stack' }, h('div', { class: 'row' }, h('span', { class: 'small' }, 'Thử lệnh xem trên router:'), diagSel,
     h('button', { type: 'button', class: 'sm', onclick: e => busy(e.target, async () => {

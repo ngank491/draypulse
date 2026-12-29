@@ -46,7 +46,7 @@ DrayPulse đọc router Vigor (DrayOS 3.9 / 4.x: Vigor 2135, 2765, 2865, 2866, 2
 | CPU, RAM, uptime, model, firmware | ✔ | (firmware) | |
 | Lưu lượng từng cổng LAN / WAN | ✔ | | |
 | Link WAN lên/xuống | ✔ | ✔ | |
-| VPN đang kết nối (LAN-to-LAN, Dial-in) | ✔ | | |
+| VPN đang kết nối (LAN-to-LAN, Dial-in) | ✔ | LAN-to-LAN, khi SNMP của router không có bảng VPN (ví dụ Vigor2926 plus) | |
 | IP public, gateway, kiểu kết nối từng WAN | | ✔ | |
 | Kiểm tra Internet riêng từng WAN (`ip ping … WAN1`) | | ✔ | |
 | Client: bảng ARP, DHCP lease, tên máy, cổng LAN | | ✔ | |
