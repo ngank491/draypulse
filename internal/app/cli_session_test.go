@@ -22,11 +22,11 @@ func simClient(sim *simCLI) *cliClient {
 	return newCLIClient(CLIConfig{Proto: "telnet", Host: "127.0.0.1", Port: sim.Port(), User: "admin", Pass: "pw"})
 }
 
-func echoSim(t *testing.T) *simCLI {
+func echoSim(t *testing.T, opts ...func(*simCLI)) *simCLI {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	sim, err := startSimCLI(ctx, "Vigor3912S", "admin", "pw", func(cmd string) string { return "ok " + cmd })
+	sim, err := startSimCLI(ctx, "Vigor3912S", "admin", "pw", func(cmd string) string { return "ok " + cmd }, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +67,9 @@ func TestCLIBusyBannerSSH(t *testing.T) {
 
 func TestCLIBusyWaitsForFreedSlot(t *testing.T) {
 	fastCLITimers(t, time.Minute, 100*time.Millisecond)
-	sim := echoSim(t)
-	sim.MaxSessions, sim.ReleaseDelay = 1, 150*time.Millisecond
+	sim := echoSim(t, func(s *simCLI) {
+		s.MaxSessions, s.ReleaseDelay = 1, 150*time.Millisecond
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	a, b := simClient(sim), simClient(sim)
@@ -89,8 +90,9 @@ func TestCLIBusyWaitsForFreedSlot(t *testing.T) {
 // next command still works although the router frees slots late.
 func TestCLILogsOutWhenIdle(t *testing.T) {
 	fastCLITimers(t, 150*time.Millisecond, 100*time.Millisecond)
-	sim := echoSim(t)
-	sim.MaxSessions, sim.IdleTimeout, sim.ReleaseDelay = 1, 2*time.Second, 150*time.Millisecond
+	sim := echoSim(t, func(s *simCLI) {
+		s.MaxSessions, s.IdleTimeout, s.ReleaseDelay = 1, 2*time.Second, 150*time.Millisecond
+	})
 	c := simClient(sim)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -119,8 +121,9 @@ func TestCLIRouterDroppedSession(t *testing.T) {
 	old := cliSettle
 	cliSettle = 20 * time.Millisecond // shorter than the simulated idle drop
 	t.Cleanup(func() { cliSettle = old })
-	sim := echoSim(t)
-	sim.MaxSessions, sim.IdleTimeout, sim.ReleaseDelay = 1, 150*time.Millisecond, 350*time.Millisecond
+	sim := echoSim(t, func(s *simCLI) {
+		s.MaxSessions, s.IdleTimeout, s.ReleaseDelay = 1, 150*time.Millisecond, 350*time.Millisecond
+	})
 	c := simClient(sim)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -141,8 +144,9 @@ func TestCLIRouterDroppedSession(t *testing.T) {
 // only for real errors, errNotSupported replaces them.
 func TestFetchCLIErrorIsNotUnsupported(t *testing.T) {
 	fastCLITimers(t, time.Minute, 10*time.Millisecond)
-	sim := echoSim(t)
-	sim.MaxSessions = 1
+	sim := echoSim(t, func(s *simCLI) {
+		s.MaxSessions = 1
+	})
 	holder := simClient(sim)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -217,8 +221,9 @@ func TestCLINoShiftAfterExtraPrompt(t *testing.T) {
 			cliSettle = settle
 			t.Cleanup(func() { cliSettle = old })
 			fastCLITimers(t, time.Minute, 50*time.Millisecond)
-			sim := echoSim(t)
-			sim.ExtraPrompt = true
+			sim := echoSim(t, func(s *simCLI) {
+				s.ExtraPrompt = true
+			})
 			c := simClient(sim)
 			defer c.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

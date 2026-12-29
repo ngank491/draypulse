@@ -33,12 +33,15 @@ type simCLI struct {
 
 const simBusyBanner = "\n\rNo connection is available now. Try again later!"
 
-func startSimCLI(ctx context.Context, name, user, pass string, handler func(string) string) (*simCLI, error) {
+func startSimCLI(ctx context.Context, name, user, pass string, handler func(string) string, opts ...func(*simCLI)) (*simCLI, error) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
 	s := &simCLI{ln: ln, name: name, user: user, pass: pass, handler: handler}
+	for _, o := range opts { // before the first connection is served
+		o(s)
+	}
 	go func() { <-ctx.Done(); ln.Close() }()
 	go func() {
 		for {
