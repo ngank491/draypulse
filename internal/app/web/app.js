@@ -868,12 +868,15 @@ function lanPorts(v) {
   const list = v.ifaces.filter(i => /^LAN_PORT\d+$/.test(i.name)), used = i => (i.rxBytes || 0) + (i.txBytes || 0) > 0;
   const trusted = list.some(i => !i.running), counted = list.some(used), online = {};
   for (const c of v.clients || []) if (c.online && /^P\d+$/i.test(c.port || '')) { const k = c.port.toUpperCase(); online[k] = (online[k] || 0) + 1; }
-  // Vigor 3912 ports can serve as WAN: "LAN_PORT3" then carries the very traffic of WAN3
-  const near = (a, b) => a > 1e8 && b > 1e8 && Math.abs(a - b) < Math.max(a, b) * .03;
-  const wanOf = i => (v.ifaces.find(w => w.name === i.name.replace('LAN_PORT', 'WAN') && w.running && near(w.rxBytes, i.rxBytes) && near(w.txBytes, i.txBytes)) || {}).name;
+  // Vigor 3912 ports can serve as WAN: such a port is in no VLAN while the WAN of
+  // the same number is on. Other models have WAN jacks of their own.
+  const member = new Set((v.sections.vlan || []).flatMap(r => (r.ports || '').toUpperCase().split(',')).filter(Boolean));
+  const shared = /3912/.test((v.resource || {})['board-name'] || '') && member.size > 0;
+  const wanOf = i => shared && !member.has(i.name.replace('LAN_PORT', 'P')) && !online[i.name.replace('LAN_PORT', 'P')] &&
+    v.ifaces.find(w => w.name === i.name.replace('LAN_PORT', 'WAN') && !w.disabled);
   return { trusted, counted, list: list.map(i => {
     const wan = wanOf(i);
-    if (wan) return { ...i, short: i.name.replace('LAN_PORT', 'P'), clients: 0, st: 'up', text: 'Dùng cho ' + wan, rxBps: i.txBps, txBps: i.rxBps, rxBytes: i.txBytes, txBytes: i.rxBytes }; // rx is the download here
+    if (wan) return { ...i, short: i.name.replace('LAN_PORT', 'P'), clients: 0, st: wan.running ? 'up' : 'idle', text: 'Dùng cho ' + wan.name, rxBps: i.txBps, txBps: i.rxBps, rxBytes: i.txBytes, txBytes: i.rxBytes }; // rx is the download here
     const short = i.name.replace('LAN_PORT', 'P'), clients = online[short] || 0, active = used(i) || clients > 0;
     const st = i.disabled ? 'off' : trusted ? (i.running ? 'up' : 'idle') : active ? 'up' : 'idle';
     return { ...i, short, clients, st, text: st === 'off' ? 'Tắt' : trusted ? (i.running ? 'Có link' : 'Không cắm') : active ? 'Đang dùng' : 'Không thấy dùng' };
