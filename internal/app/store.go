@@ -576,6 +576,7 @@ func (s *Store) DeleteRouter(id int64) error {
 		"DELETE FROM samples WHERE router_id=?",
 		"DELETE FROM events WHERE router_id=?",
 		"DELETE FROM state WHERE router_id=?",
+		"DELETE FROM kv WHERE k='fw:'||?", // where its firewall pieces were; ids are reused
 		"DELETE FROM routers WHERE id=?",
 	} {
 		if _, err := tx.Exec(q, id); err != nil {
@@ -583,6 +584,13 @@ func (s *Store) DeleteRouter(id int64) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// ForgetRouter drops what a poll that was still running wrote after
+// DeleteRouter; a later router may get the same id.
+func (s *Store) ForgetRouter(id int64) {
+	s.db.Exec("DELETE FROM state WHERE router_id=?", id)
+	s.db.Exec("DELETE FROM kv WHERE k='fw:'||?", id)
 }
 
 // ---------- monitors (ping targets + topology nodes) ----------
@@ -837,8 +845,10 @@ func (s *Store) Enqueue(channel, chat, text string) error {
 	return err
 }
 
-func (s *Store) DueOutbox(now int64, limit int) ([]OutMsg, error) {
-	rows, err := s.db.Query("SELECT id,channel,chat_id,text,created_at,attempts FROM outbox WHERE next_at<=? ORDER BY id LIMIT ?", now, limit)
+// DueOutbox lists the messages of one channel ("" = all) whose turn has come.
+func (s *Store) DueOutbox(channel string, now int64, limit int) ([]OutMsg, error) {
+	rows, err := s.db.Query("SELECT id,channel,chat_id,text,created_at,attempts FROM outbox WHERE next_at<=? AND (?='' OR channel=?) ORDER BY id LIMIT ?",
+		now, channel, channel, limit)
 	if err != nil {
 		return nil, err
 	}

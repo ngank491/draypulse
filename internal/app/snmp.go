@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gosnmp/gosnmp"
@@ -31,6 +32,9 @@ type SNMPConfig struct {
 
 type snmpClient struct {
 	cfg SNMPConfig
+
+	mu       sync.Mutex
+	answered map[string]bool // table columns this router has returned values for
 }
 
 func newSNMPClient(cfg SNMPConfig) *snmpClient {
@@ -40,7 +44,7 @@ func newSNMPClient(cfg SNMPConfig) *snmpClient {
 	if cfg.Version == "" {
 		cfg.Version = "2c"
 	}
-	return &snmpClient{cfg: cfg}
+	return &snmpClient{cfg: cfg, answered: map[string]bool{}}
 }
 
 // session opens one UDP "connection" used for a batch of requests.
@@ -202,12 +206,21 @@ func (c *snmpClient) get(ctx context.Context, oids ...string) (map[string]snmpVa
 // walkTable walks several columns of one table and groups them by row index
 // (the OID suffix after the column). Columns the router lacks are skipped.
 func (c *snmpClient) walkTable(ctx context.Context, cols map[string]string) (map[string]map[string]snmpVal, error) {
+	rows, _, err := c.walkCols(ctx, cols)
+	return rows, err
+}
+
+// walkCols is walkTable that also names the columns which could not be read.
+// A column the router has answered before must be read: without it the rows
+// would silently carry zeros (a WAN "down", a counter jumping back and forth),
+// so losing it fails the whole read and the caller keeps what it had.
+func (c *snmpClient) walkCols(ctx context.Context, cols map[string]string) (map[string]map[string]snmpVal, map[string]bool, error) {
 	g, err := c.session(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer g.Conn.Close()
-	rows := map[string]map[string]snmpVal{}
+	rows, failed := map[string]map[string]snmpVal{}, map[string]bool{}
 	got := false
 	for name, oid := range cols {
 		var pdus []gosnmp.SnmpPDU
@@ -217,13 +230,18 @@ func (c *snmpClient) walkTable(ctx context.Context, cols map[string]string) (map
 			pdus, err = g.BulkWalkAll(oid)
 		}
 		if err != nil {
-			if ctx.Err() != nil || !got && strings.Contains(err.Error(), "timeout") {
-				return nil, friendlySNMPErr(err)
+			c.mu.Lock()
+			known := c.answered[oid]
+			c.mu.Unlock()
+			if ctx.Err() != nil || known || !got && strings.Contains(err.Error(), "timeout") {
+				return nil, nil, friendlySNMPErr(err)
 			}
+			failed[name] = true
 			continue
 		}
 		got = true
 		prefix := "." + oid + "."
+		has := false
 		for _, p := range pdus {
 			if !strings.HasPrefix(p.Name, prefix) {
 				continue
@@ -236,13 +254,18 @@ func (c *snmpClient) walkTable(ctx context.Context, cols map[string]string) (map
 			if rows[idx] == nil {
 				rows[idx] = map[string]snmpVal{}
 			}
-			rows[idx][name] = v
+			rows[idx][name], has = v, true
 			if len(rows) > maxSectionRows {
 				break
 			}
 		}
+		if has {
+			c.mu.Lock()
+			c.answered[oid] = true
+			c.mu.Unlock()
+		}
 	}
-	return rows, nil
+	return rows, failed, nil
 }
 
 // ---------- standard MIB helpers ----------
@@ -283,14 +306,20 @@ type snmpIface struct {
 	Admin, Oper int
 	RxB, TxB    uint64
 	HC          bool
+	NoBytes     bool // the counters could not be read this time
 	SpeedMbps   uint64
 	MTU         int
 }
 
 func (c *snmpClient) interfaces(ctx context.Context) ([]snmpIface, error) {
-	rows, err := c.walkTable(ctx, ifCols)
+	rows, failed, err := c.walkCols(ctx, ifCols)
 	if err != nil {
 		return nil, err
+	}
+	for _, need := range []string{"descr", "admin", "oper"} { // every router has them
+		if failed[need] {
+			return nil, errors.New("router trả lời SNMP thiếu dữ liệu cổng (mất gói), sẽ đọc lại")
+		}
 	}
 	var out []snmpIface
 	for idx, r := range rows {
@@ -305,10 +334,10 @@ func (c *snmpClient) interfaces(ctx context.Context) ([]snmpIface, error) {
 		if len(r["mac"].Raw) == 6 {
 			it.MAC = fmtMAC(r["mac"].Raw)
 		}
-		if v, ok := r["hcin"]; ok && v.OK {
+		if v, ok := r["hcin"]; ok && v.OK && !failed["hcout"] {
 			it.RxB, it.TxB, it.HC = v.Num, r["hcout"].Num, true
 		} else {
-			it.RxB, it.TxB = r["in"].Num, r["out"].Num
+			it.RxB, it.TxB, it.NoBytes = r["in"].Num, r["out"].Num, failed["in"] || failed["out"]
 		}
 		if v := r["hspeed"]; v.OK && v.Num > 0 {
 			it.SpeedMbps = v.Num

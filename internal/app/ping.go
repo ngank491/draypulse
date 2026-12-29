@@ -135,13 +135,19 @@ func peerIP(a net.Addr) net.IP {
 }
 
 var (
-	reExecRecv = regexp.MustCompile(`(\d+)\s+(?:packets\s+)?received|Received = (\d+)`)
-	reExecRTT  = regexp.MustCompile(`= [\d.]+/([\d.]+)/|Average = (\d+)ms`)
+	reExecRecv = regexp.MustCompile(`(\d+)\s+(?:packets\s+)?received`)
+	reExecRTT  = regexp.MustCompile(`= [\d.]+/([\d.]+)/`)
+	// Windows: "Reply from 192.168.1.5: bytes=32 time<1ms TTL=64". Only an echo
+	// reply carries "TTL=", in every display language.
+	reWinReply = regexp.MustCompile(`(?i)\bTTL=\d+`)
+	reWinRTT   = regexp.MustCompile(`(?i)([=<])\s*(\d+)\D{0,8}TTL=`)
+	reWinStats = regexp.MustCompile(`\(\d+%`)
 )
 
 func execPing(ctx context.Context, addr string, count int) (PingResult, error) {
 	var args []string
-	if runtime.GOOS == "windows" {
+	windows := runtime.GOOS == "windows"
+	if windows {
 		args = []string{"-n", strconv.Itoa(count), "-w", "1000", addr}
 	} else {
 		args = []string{"-n", "-c", strconv.Itoa(count), "-W", "1", "-i", "0.3", addr}
@@ -150,17 +156,50 @@ func execPing(ctx context.Context, addr string, count int) (PingResult, error) {
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	s := string(out)
-	m := reExecRecv.FindStringSubmatch(s)
-	if m == nil {
+	res, ok := parseExecPing(s, count, windows)
+	if !ok {
 		if err != nil {
 			return PingResult{}, errors.New("không chạy được ping trên máy DrayPulse: " + strings.TrimSpace(firstLine(s+" "+err.Error())))
 		}
 		return PingResult{}, errors.New("không đọc được kết quả ping")
 	}
-	res := PingResult{Sent: count, RTT: -1}
-	res.Received, _ = strconv.Atoi(m[1] + m[2])
-	if r := reExecRTT.FindStringSubmatch(s); r != nil {
-		res.RTT, _ = strconv.ParseFloat(r[1]+r[2], 64)
-	}
 	return res, nil
+}
+
+// parseExecPing reads the output of the system's ping command.
+func parseExecPing(s string, count int, windows bool) (PingResult, bool) {
+	res := PingResult{Sent: count, RTT: -1}
+	if !windows {
+		m := reExecRecv.FindStringSubmatch(s)
+		if m == nil {
+			return res, false
+		}
+		res.Received, _ = strconv.Atoi(m[1])
+		if r := reExecRTT.FindStringSubmatch(s); r != nil {
+			res.RTT, _ = strconv.ParseFloat(r[1], 64)
+		}
+		return res, true
+	}
+	// "Received = 2" also counts "Destination host unreachable" answers from
+	// this PC or a gateway, so the echo replies themselves are counted.
+	var sum float64
+	timed := 0
+	for _, line := range strings.Split(s, "\n") {
+		if !reWinReply.MatchString(line) {
+			continue
+		}
+		res.Received++
+		if m := reWinRTT.FindStringSubmatch(line); m != nil {
+			ms, _ := strconv.ParseFloat(m[2], 64)
+			if m[1] == "<" {
+				ms /= 2 // "<1ms"
+			}
+			sum += ms
+			timed++
+		}
+	}
+	if timed > 0 {
+		res.RTT = sum / float64(timed)
+	}
+	return res, res.Received > 0 || reWinStats.MatchString(s)
 }

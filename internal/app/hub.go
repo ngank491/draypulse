@@ -28,12 +28,26 @@ type ProbeState struct {
 	LastAlert int64   `json:"lastAlert"`
 	Error     string  `json:"error,omitempty"`
 	Errs      int     `json:"errs,omitempty"` // consecutive checks that could not run
+	// OutageAt is when the outage that is still open began (0 = none). Checks
+	// that cannot run hide it behind "error" but do not end it.
+	OutageAt int64 `json:"outageAt,omitempty"`
+}
+
+// downSince is the start of the open outage, whatever is shown meanwhile.
+func (p *ProbeState) downSince() int64 {
+	if p.OutageAt > 0 {
+		return p.OutageAt
+	}
+	return p.Since
 }
 
 func newProbe() *ProbeState { return &ProbeState{Status: "unknown", RTT: -1} }
 
 func (p *ProbeState) step(ok, errored bool, now int64, rtt float64, threshold int) string {
 	p.LastCheck = now
+	if p.OutageAt == 0 && (p.Status == "down" || p.Status == "error" && p.Alerted) {
+		p.OutageAt = p.Since // state saved by an older version
+	}
 	if errored {
 		// a check that cannot run says nothing about the target: after a few
 		// in a row show "error" instead of keeping an old "down" (or "up")
@@ -47,10 +61,10 @@ func (p *ProbeState) step(ok, errored bool, now int64, rtt float64, threshold in
 	if ok {
 		p.Fails, p.RTT = 0, rtt
 		if p.Status != "up" {
-			prev := p.Status
-			p.Status, p.Since = "up", now
-			if prev == "down" || (prev == "error" && p.Alerted) {
-				return "up" // recovery is reported if the outage was
+			outage := p.OutageAt > 0
+			p.Status, p.Since, p.OutageAt = "up", now, 0
+			if outage {
+				return "up"
 			}
 		}
 		return ""
@@ -58,7 +72,11 @@ func (p *ProbeState) step(ok, errored bool, now int64, rtt float64, threshold in
 	p.Fails++
 	p.RTT = -1
 	if p.Fails >= threshold && p.Status != "down" {
-		p.Status, p.Since = "down", now
+		if p.OutageAt > 0 { // the same outage, already reported
+			p.Status, p.Since = "down", p.OutageAt
+			return ""
+		}
+		p.Status, p.Since, p.OutageAt = "down", now, now
 		return "down"
 	}
 	return ""
@@ -442,6 +460,7 @@ func (h *Hub) Reload(id int64) error {
 			delete(h.rs, id)
 			h.mu.Unlock()
 		}
+		h.st.ForgetRouter(id)
 		return nil
 	}
 	if err != nil {
@@ -786,7 +805,7 @@ func (h *Hub) observeFast(rs *RState, res Row, ifs []Row, now int64) {
 			ws.Link.Error = "không thấy interface trên router"
 			continue
 		}
-		ds := ws.Link.Since
+		ds := ws.Link.downSince()
 		switch ws.Link.step(it.Running && !it.Disabled, false, now, -1, 2) {
 		case "down":
 			eff.add(now, "warning", "🔴", "WAN "+rs.wanLabel(w.Iface)+": mất link", true)
@@ -857,7 +876,7 @@ func (h *Hub) observeProbes(rs *RState, mons map[int64]probeOut, wans map[string
 		if errd {
 			p.Error = o.err.Error()
 		}
-		ds := p.Since
+		ds := p.downSince()
 		target := m.Name + " (" + m.IP + ")"
 		switch p.step(ok, errd, now, o.res.RTT, 2) {
 		case "down":
@@ -884,7 +903,7 @@ func (h *Hub) observeProbes(rs *RState, mons map[int64]probeOut, wans map[string
 		if errd {
 			ws.Inet.Error = o.err.Error()
 		}
-		ds := ws.Inet.Since
+		ds := ws.Inet.downSince()
 		switch ws.Inet.step(ok, errd, now, o.res.RTT, 2) {
 		case "down":
 			eff.add(now, "warning", "🔴", "WAN "+rs.wanLabel(iface)+": mất Internet (ping "+rs.cfg.WANTarget+" thất bại 2 lần)", true)
@@ -948,7 +967,9 @@ func (h *Hub) housekeeping(ctx context.Context) {
 		if time.Since(lastPurge) > time.Hour {
 			lastPurge = time.Now()
 			days := h.settings.Get().RetentionDays
-			if err := h.st.Purge(now - int64(days)*86400000); err != nil {
+			before := now - int64(days)*86400000
+			h.pruneClients(before)
+			if err := h.st.Purge(before); err != nil {
 				log.Printf("dọn dữ liệu cũ: %v", err)
 			}
 		}

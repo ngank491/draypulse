@@ -57,7 +57,7 @@ type Notifier struct {
 	hub      *Hub
 	base     map[string]string // overridable API bases (tests)
 	hc       *http.Client
-	wake     chan struct{}
+	wake     map[string]chan struct{} // per channel
 
 	mu       sync.Mutex
 	lastErr  map[string]string
@@ -67,9 +67,10 @@ type Notifier struct {
 
 func NewNotifier(st *Store, settings *SettingsStore) *Notifier {
 	n := &Notifier{st: st, settings: settings, base: map[string]string{}, hc: &http.Client{Timeout: 70 * time.Second},
-		wake: make(chan struct{}, 1), lastErr: map[string]string{}, seenMsgs: map[string]int64{}}
+		wake: map[string]chan struct{}{}, lastErr: map[string]string{}, seenMsgs: map[string]int64{}}
 	for _, c := range channels {
 		n.base[c.Name] = c.Base
+		n.wake[c.Name] = make(chan struct{}, 1)
 	}
 	return n
 }
@@ -118,7 +119,7 @@ func (n *Notifier) Send(ch, chat, text string) {
 		return
 	}
 	select {
-	case n.wake <- struct{}{}:
+	case n.wake[ch] <- struct{}{}:
 	default:
 	}
 }
@@ -157,16 +158,30 @@ func (n *Notifier) remember(rc RecentChat) {
 	n.recent = out
 }
 
+// Run delivers every channel on its own, so one that is not set up, slow or
+// unreachable never holds back the others.
 func (n *Notifier) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	for i := range channels {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			n.runChannel(ctx, &channels[i])
+		}()
+	}
+	wg.Wait()
+}
+
+func (n *Notifier) runChannel(ctx context.Context, ch *channel) {
 	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
 	for {
-		n.flush(ctx)
+		n.flush(ctx, ch)
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-		case <-n.wake:
+		case <-n.wake[ch.Name]:
 			// short delay so a burst of alerts becomes one message
 			select {
 			case <-time.After(1500 * time.Millisecond):
@@ -185,34 +200,31 @@ type botError struct {
 
 func (e *botError) Error() string { return e.msg }
 
-func (n *Notifier) flush(ctx context.Context) {
+// flush sends what is due on one channel.
+func (n *Notifier) flush(ctx context.Context, ch *channel) {
 	now := nowMs()
 	if dropped, err := n.st.DropOutboxBefore(now - 24*3600*1000); err == nil && dropped > 0 {
 		log.Printf("cảnh báo: bỏ %d tin quá 24 giờ chưa gửi được", dropped)
 	}
-	msgs, err := n.st.DueOutbox(now, 200)
+	token := n.settings.Token(ch.Name)
+	if token == "" {
+		return // keep queued (up to 24h) until a token is configured
+	}
+	msgs, err := n.st.DueOutbox(ch.Name, now, 200)
 	if err != nil || len(msgs) == 0 {
 		return
 	}
-	type key struct{ ch, chat string }
-	var order []key
-	groups := map[key][]OutMsg{}
+	var order []string
+	groups := map[string][]OutMsg{}
 	for _, m := range msgs {
-		k := key{m.Channel, m.Chat}
-		if _, ok := groups[k]; !ok {
-			order = append(order, k)
+		if _, ok := groups[m.Chat]; !ok {
+			order = append(order, m.Chat)
 		}
-		groups[k] = append(groups[k], m)
+		groups[m.Chat] = append(groups[m.Chat], m)
 	}
-	down := map[string]bool{} // channel considered unreachable this round
-	for _, k := range order {
-		ch := channelByName(k.ch)
-		token := n.settings.Token(k.ch)
-		if ch == nil || token == "" || down[k.ch] {
-			continue // keep queued (up to 24h) until a token is configured / network returns
-		}
-		list := groups[k]
-		for len(list) > 0 && !down[k.ch] {
+	for _, chat := range order {
+		list := groups[chat]
+		for len(list) > 0 {
 			var ids []int64
 			var text strings.Builder
 			attempts := 0
@@ -233,24 +245,24 @@ func (n *Notifier) flush(ctx context.Context) {
 				attempts = max(attempts, m.Attempts)
 				list = list[1:]
 			}
-			err := n.sendMessage(ctx, k.ch, token, k.chat, text.String())
+			err := n.sendMessage(ctx, ch.Name, token, chat, text.String())
 			var be *botError
 			switch {
 			case err == nil:
-				n.setErr(k.ch, "")
+				n.setErr(ch.Name, "")
 				n.st.DeleteOutbox(ids)
 			case errors.As(err, &be) && be.permanent:
-				n.setErr(k.ch, err.Error())
-				log.Printf("%s: bỏ tin tới %s: %v", ch.Title, k.chat, err)
+				n.setErr(ch.Name, err.Error())
+				log.Printf("%s: bỏ tin tới %s: %v", ch.Title, chat, err)
 				n.st.DeleteOutbox(ids)
 			default:
-				n.setErr(k.ch, err.Error())
+				n.setErr(ch.Name, err.Error())
 				wait := time.Duration(min(30*(1<<min(attempts, 5)), 600)) * time.Second
 				if errors.As(err, &be) && be.retryAfter > wait {
 					wait = be.retryAfter
 				}
 				n.st.RetryOutbox(ids, nowMs()+wait.Milliseconds())
-				down[k.ch] = true
+				return // considered unreachable this round
 			}
 		}
 	}

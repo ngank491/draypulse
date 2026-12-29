@@ -17,6 +17,10 @@ import (
 
 const flowKeep = 20000
 
+// flowSlack: the buffer is trimmed only once it is this much too long, so the
+// copy is paid once per flowSlack lines instead of on every line.
+const flowSlack = flowKeep / 4
+
 type flowRec struct {
 	At     int64
 	Src    string
@@ -52,8 +56,10 @@ func parseFlow(text string, at int64) (flowRec, bool) {
 // addFlow appends to the router's ring (rs.mu held).
 func (rs *RState) addFlow(f flowRec) {
 	rs.flows = append(rs.flows, f)
-	if len(rs.flows) > flowKeep {
-		rs.flows = append([]flowRec(nil), rs.flows[len(rs.flows)-flowKeep:]...)
+	if len(rs.flows) >= flowKeep+flowSlack {
+		n := copy(rs.flows, rs.flows[len(rs.flows)-flowKeep:])
+		clear(rs.flows[n:]) // release the strings
+		rs.flows = rs.flows[:n]
 	}
 }
 
@@ -92,14 +98,15 @@ var wellKnownPorts = map[int]string{20: "FTP", 21: "FTP", 22: "SSH", 23: "Telnet
 func (rs *RState) FlowStats(src string) FlowSummary {
 	rs.mu.RLock()
 	defer rs.mu.RUnlock()
-	sum := FlowSummary{Total: len(rs.flows), Sources: []FlowSource{}, Dests: []FlowDest{}}
-	if len(rs.flows) > 0 {
-		sum.Since = rs.flows[0].At
+	flows := rs.flows[max(0, len(rs.flows)-flowKeep):]
+	sum := FlowSummary{Total: len(flows), Sources: []FlowSource{}, Dests: []FlowDest{}}
+	if len(flows) > 0 {
+		sum.Since = flows[0].At
 	}
 	srcs := map[string]*FlowSource{}
 	srcDests := map[string]map[string]bool{}
 	dests := map[string]*FlowDest{}
-	for _, f := range rs.flows {
+	for _, f := range flows {
 		s := srcs[f.Src]
 		if s == nil {
 			s = &FlowSource{IP: f.Src}

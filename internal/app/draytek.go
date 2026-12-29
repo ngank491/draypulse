@@ -67,6 +67,7 @@ type draytekSource struct {
 
 	mu       sync.Mutex
 	counters map[string]*ctr64 // 32-bit counter → 64-bit extension per interface
+	hc       map[string]bool   // whether the last bytes of an interface came from 64-bit counters
 	lastUp   float64
 	cliAt    time.Time
 	cliOut   map[string]string
@@ -82,7 +83,7 @@ type ctr64 struct {
 }
 
 func newDraytekSource(host string, o DrayOpts, sec SNMPSecrets, cliUser, cliPass string) *draytekSource {
-	d := &draytekSource{host: host, opts: o, counters: map[string]*ctr64{}, ifNames: map[string]string{}}
+	d := &draytekSource{host: host, opts: o, counters: map[string]*ctr64{}, hc: map[string]bool{}, ifNames: map[string]string{}}
 	d.access = Row{"snmp-version": o.SNMPVersion, "cli": o.CLI}
 	if o.CLI != "" {
 		d.access["cli-port"] = strconv.Itoa(newCLIClient(CLIConfig{Proto: o.CLI, Port: o.CLIPort}).cfg.Port)
@@ -365,7 +366,10 @@ func (d *draytekSource) interfaces(ctx context.Context) ([]Row, error) {
 	if err != nil {
 		return nil, err
 	}
-	g, _ := d.snmp.get(ctx, oidSysUpTime)
+	g, err := d.snmp.get(ctx, oidSysUpTime)
+	if err != nil {
+		return nil, err // without the uptime a reboot would look like 4 GB of traffic
+	}
 	up := float64(g[oidSysUpTime].Num) / 100
 
 	d.mu.Lock()
@@ -383,7 +387,15 @@ func (d *draytekSource) interfaces(ctx context.Context) ([]Row, error) {
 			continue
 		}
 		rx, tx := it.RxB, it.TxB
-		if !it.HC { // DrayOS only has 32-bit ifTable counters: extend them
+		bytes := !it.NoBytes
+		if bytes {
+			if was, ok := d.hc[it.Name]; ok && was != it.HC {
+				bytes = false // 32-bit and 64-bit totals do not compare: no rate this time
+				delete(d.counters, it.Name)
+			}
+			d.hc[it.Name] = it.HC
+		}
+		if bytes && !it.HC { // DrayOS only has 32-bit ifTable counters: extend them
 			c := d.counters[it.Name]
 			if c == nil || rebooted {
 				c = &ctr64{last: [2]uint64{rx, tx}, acc: [2]uint64{rx, tx}}
@@ -399,7 +411,10 @@ func (d *draytekSource) interfaces(ctx context.Context) ([]Row, error) {
 		}
 		row := Row{"name": it.Name, "type": drayIfType(it.Name, it.IfType), "running": strconv.FormatBool(it.Oper == 1),
 			"disabled": strconv.FormatBool(it.Admin == 2), "mac-address": it.MAC, "comment": it.Alias,
-			"rx-byte": strconv.FormatUint(rx, 10), "tx-byte": strconv.FormatUint(tx, 10), "actual-mtu": strconv.Itoa(it.MTU)}
+			"actual-mtu": strconv.Itoa(it.MTU)}
+		if bytes {
+			row["rx-byte"], row["tx-byte"] = strconv.FormatUint(rx, 10), strconv.FormatUint(tx, 10)
+		}
 		if it.SpeedMbps > 0 {
 			row["speed"] = strconv.FormatUint(it.SpeedMbps, 10)
 		}
@@ -487,8 +502,10 @@ func (d *draytekSource) arp(ctx context.Context) ([]Row, error) {
 		return nil, cliFetchErr(cliErr)
 	}
 	rows, err := d.snmp.arpTable(ctx)
-	if err != nil {
-		return nil, cliFetchErr(cliErr) // most DrayOS builds have no ipNetToMediaTable
+	if err != nil || len(rows) == 0 {
+		// most DrayOS builds have no ipNetToMediaTable: an empty table says
+		// nothing, it must not replace the last list
+		return nil, cliFetchErr(cliErr)
 	}
 	for _, r := range rows {
 		r["interface"] = d.ifName(r["ifindex"])

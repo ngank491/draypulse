@@ -325,7 +325,7 @@ func TestPullEndToEnd(t *testing.T) {
 	// Telegram alert was queued even though no bot is configured yet (kept up to 24h)
 	h.srv.settings.Update(SettingsInput{AdminChat: "123", SummaryAt: "08:00", RepeatMin: 30, Timezone: "Asia/Ho_Chi_Minh", RetentionDays: 30})
 	h.hub.observeFast(rs, Row{"uptime": "90020"}, []Row{{"name": "WAN1", "type": "wan", "running": "true", "rx-byte": "1", "tx-byte": "1"}}, nowMs())
-	msgs, _ := h.st.DueOutbox(nowMs()+1, 10)
+	msgs, _ := h.st.DueOutbox("", nowMs()+1, 10)
 	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Text, "[R1] WAN VNPT (WAN1): link phục hồi") {
 		t.Fatalf("outbox = %+v", msgs)
 	}

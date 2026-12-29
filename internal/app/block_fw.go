@@ -255,6 +255,9 @@ func (o *bindOps) fw(cmd string) (string, error) {
 	if !fwCommandAllowed(cmd) {
 		return "", fmt.Errorf("lệnh CLI không được phép: %q", cmd)
 	}
+	if !strings.HasSuffix(cmd, " -v") && !strings.HasSuffix(cmd, " ?") {
+		o.wrote = true
+	}
 	out, err := o.cli.runHeld(o.ctx, []string{cmd})
 	if o.trace != nil {
 		o.trace(cmd, out[cmd], err)
@@ -345,6 +348,7 @@ type FwReport struct {
 	FilterOff bool
 	RuleSet   bool // the rule was (re)written: missing or switched off before
 	RulePlace string
+	Touched   bool // changes were sent to the router, also when it ended in an error
 }
 
 var errFwFull = fmt.Errorf("đã chặn tối đa %d thiết bị/IP trên router này (DrayPulse dùng 2 luật, %d nhóm IP × %d đối tượng)", fwMax, len(fwGroups), fwPerGroup)
@@ -371,10 +375,17 @@ func (h *Hub) fwSave(routerID int64, l fwLayout) error {
 	return h.st.SetJSON(fmt.Sprintf("fw:%d", routerID), l)
 }
 
+// fwLeftovers: DrayPulse has pieces on the router (by its own notes).
+func (h *Hub) fwLeftovers(routerID int64) bool {
+	l := h.fwLoad(routerID)
+	return len(l.Objects) > 0 || l.TurnedOn
+}
+
 // fwApply makes the router block exactly want (and nothing else of
 // DrayPulse's), reading every piece back.
 func (h *Hub) fwApply(o *bindOps, routerID int64, want []string) (*FwReport, error) {
 	rep := &FwReport{}
+	defer func() { rep.Touched = o.wrote }()
 	if len(want) > fwMax {
 		return rep, errFwFull
 	}
@@ -394,6 +405,9 @@ func (h *Hub) fwApply(o *bindOps, routerID int64, want []string) (*FwReport, err
 	dfOn, start, err := o.fwDataFilter()
 	if err != nil {
 		return rep, err
+	}
+	if !dfOn {
+		lay.TurnedOn = false // off already: nothing for DrayPulse to switch back
 	}
 	wanted := map[string]bool{}
 	for _, k := range want {
@@ -518,10 +532,15 @@ func (h *Hub) fwApply(o *bindOps, routerID int64, want []string) (*FwReport, err
 			i = free
 		}
 		used[i] = true
+		// noted before writing: whatever happens next, DrayPulse knows which
+		// object to clear
+		lay.Objects[k] = i
+		if err := h.fwSave(routerID, lay); err != nil {
+			return rep, err
+		}
 		if err := h.fwSetObj(o, i, k); err != nil {
 			return rep, err
 		}
-		lay.Objects[k] = i
 		rep.Recreated = append(rep.Recreated, k)
 	}
 	// 4. groups. An emptied group must never stay a source of an enabled
@@ -679,10 +698,14 @@ func (h *Hub) fwApply(o *bindOps, routerID int64, want []string) (*FwReport, err
 	rep.RulePlace = strings.Join(place, ", ")
 	lay.Set, lay.Rule, lay.Rule2 = set, slots[0], slots[1]
 	if !dfOn {
+		lay.TurnedOn = true // before sending: a command whose answer is lost may have worked
+		if err := h.fwSave(routerID, lay); err != nil {
+			return rep, err
+		}
 		if _, err := o.fw(fmt.Sprintf("ipf set -d %d", set)); err != nil {
 			return rep, err
 		}
-		lay.TurnedOn, rep.FilterOn = true, true
+		rep.FilterOn = true
 	}
 	return rep, h.fwVerify(o, lay, set, slots, keys)
 }

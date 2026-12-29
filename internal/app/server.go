@@ -191,10 +191,18 @@ func serverErr(w http.ResponseWriter, err error) {
 	errJSON(w, 500, "lỗi máy chủ, xem log")
 }
 
+// clientIP: behind the reverse proxy, the address the proxy itself saw, which
+// it appends last. Everything before it was sent by the browser and can be
+// made up (to get around the login limit, for example).
 func (s *Server) clientIP(r *http.Request) string {
 	if s.cfg.TrustProxy {
-		if xf := r.Header.Get("X-Forwarded-For"); xf != "" {
-			return strings.TrimSpace(strings.Split(xf, ",")[0])
+		xf := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+		last := strings.TrimSpace(xf[len(xf)-1])
+		if h, _, err := net.SplitHostPort(last); err == nil {
+			last = h // some proxies add the port
+		}
+		if ip := net.ParseIP(strings.Trim(last, "[]")); ip != nil {
+			return ip.String()
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -206,6 +214,15 @@ func (s *Server) clientIP(r *http.Request) string {
 
 func (s *Server) isHTTPS(r *http.Request) bool {
 	return r.TLS != nil || (s.cfg.TrustProxy && r.Header.Get("X-Forwarded-Proto") == "https")
+}
+
+// routerOp is the context for changing a router's firewall. A change stopped
+// halfway is worse than a slow one, so it does not end with the request (the
+// browser closed the page), and the answer may take longer than the server's
+// usual write timeout.
+func routerOp(w http.ResponseWriter, r *http.Request, d time.Duration) (context.Context, context.CancelFunc) {
+	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d + 90*time.Second)) // + undoing a failed block
+	return context.WithTimeout(context.WithoutCancel(r.Context()), d)
 }
 
 // ---------- login rate limiting ----------
@@ -801,6 +818,14 @@ func (s *Server) saveRouter(w http.ResponseWriter, r *http.Request, u *User) {
 
 func (s *Server) deleteRouter(w http.ResponseWriter, r *http.Request, u *User) {
 	id := pathID(r, "id")
+	if r.URL.Query().Get("force") != "1" { // force: the router is gone for good, or cannot be reached
+		ctx, cancel := routerOp(w, r, 5*time.Minute)
+		defer cancel()
+		if err := s.hub.ReleaseRouter(ctx, id, u.Username); err != nil {
+			errJSON(w, 409, "chưa gỡ được các mục chặn của DrayPulse trên router: "+err.Error())
+			return
+		}
+	}
 	if err := s.st.DeleteRouter(id); err != nil {
 		serverErr(w, err)
 		return
@@ -1390,7 +1415,7 @@ func (s *Server) blockClient(w http.ResponseWriter, r *http.Request, u *User) {
 		errJSON(w, 400, "đây là IP của máy bạn đang dùng để mở DrayPulse – chặn sẽ mất kết nối")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	ctx, cancel := routerOp(w, r, 90*time.Second)
 	defer cancel()
 	id := pathID(r, "id")
 	if in.MAC != "" && !in.IPOnly {
@@ -1415,7 +1440,7 @@ func (s *Server) blockClient(w http.ResponseWriter, r *http.Request, u *User) {
 }
 
 func (s *Server) unblockClient(w http.ResponseWriter, r *http.Request, u *User) {
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	ctx, cancel := routerOp(w, r, 90*time.Second)
 	defer cancel()
 	if err := s.hub.UnblockClient(ctx, pathID(r, "id"), r.PathValue("ip"), u.Username); err != nil {
 		errJSON(w, 502, err.Error())
@@ -1425,7 +1450,7 @@ func (s *Server) unblockClient(w http.ResponseWriter, r *http.Request, u *User) 
 }
 
 func (s *Server) unblockDevice(w http.ResponseWriter, r *http.Request, u *User) {
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	ctx, cancel := routerOp(w, r, 90*time.Second)
 	defer cancel()
 	if err := s.hub.UnblockDevice(ctx, pathID(r, "id"), r.PathValue("mac"), u.Username); err != nil {
 		errJSON(w, 502, err.Error())
@@ -1436,7 +1461,7 @@ func (s *Server) unblockDevice(w http.ResponseWriter, r *http.Request, u *User) 
 
 // unblockAll removes every DrayPulse block of a router (the UI asks first).
 func (s *Server) unblockAll(w http.ResponseWriter, r *http.Request, u *User) {
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	ctx, cancel := routerOp(w, r, 5*time.Minute)
 	defer cancel()
 	n, err := s.hub.UnblockAll(ctx, pathID(r, "id"), u.Username)
 	if err != nil {
@@ -1455,7 +1480,7 @@ func (s *Server) resumeAutoBlock(w http.ResponseWriter, r *http.Request, u *User
 }
 
 func (s *Server) acceptSuggestion(w http.ResponseWriter, r *http.Request, u *User) {
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	ctx, cancel := routerOp(w, r, 90*time.Second)
 	defer cancel()
 	d, err := s.hub.AcceptSuggestion(ctx, pathID(r, "id"), r.PathValue("mac"), u.Username)
 	if err != nil {
