@@ -211,7 +211,7 @@ function shell() {
   const navItems = [['#/', 'Tổng quan'], ['#/events', 'Sự kiện']];
   const helpItem = ['#/help', 'Hướng dẫn'];
   if (me.role === 'admin') navItems.push(['#/admin/routers', 'Router'], ['#/admin/users', 'Người dùng'], ['#/admin/settings', 'Cài đặt']);
-  navItems.push(helpItem);
+  navItems.push(helpItem, ['#/about', 'Giới thiệu']);
   const hash = location.hash || '#/';
   const nav = h('nav', { class: 'nav' }, navItems.map(([href, t]) => h('a', {
     href, class: (href === '#/' ? hash === '#/' || hash.startsWith('#/r/') : hash.startsWith(href)) ? 'on' : null,
@@ -235,6 +235,7 @@ function route() {
   if (parts[0] === 'r' && parts[1]) p = routerPage(+parts[1], parts[2] || 'overview');
   else if (parts[0] === 'events') p = eventsPage();
   else if (parts[0] === 'account') p = accountPage();
+  else if (parts[0] === 'about') p = aboutPage();
   else if (parts[0] === 'help') p = helpPage(parts[1] ? decodeURIComponent(parts[1]) : '');
   else if (parts[0] === 'admin' && me.role === 'admin') p = ({ routers: adminRoutersPage, users: usersPage, settings: settingsPage })[parts[1]]?.();
   p = p || overviewPage();
@@ -1885,6 +1886,50 @@ function helpPage(section) {
         host ? h('div', { class: 'hint' }, `Các lệnh mẫu đã dùng địa chỉ DrayPulse bạn đang mở: ${host}. Nếu router kết nối tới DrayPulse qua địa chỉ khác (VPN, NAT…), thay cho phù hợp.`) : null,
         content, h('p', { class: 'hint' }, 'DrayPulse ' + d.version))));
       if (section) setTimeout(() => go(section), 60);
+    },
+  };
+}
+
+// ---------- about ----------
+const REPO_URL = 'https://github.com/ngank491/draypulse';
+
+function aboutPage() {
+  const ext = (href, ...text) => h('a', { href, target: '_blank', rel: 'noopener' }, ...text);
+  const btn = (href, text) => h('a', { class: 'btn', href, target: '_blank', rel: 'noopener' }, text);
+  return {
+    mount(main) {
+      const upd = h('div', { 'aria-live': 'polite' });
+      const checkBtn = me.role !== 'admin' ? null : h('button', { class: 'primary', onclick: e => busy(e.target, async () => {
+        const r = await api('POST', '/api/admin/update-check');
+        fill(upd, r.newer
+          ? h('div', { class: 'box ok' }, h('b', null, `Có bản mới ${r.latest}. `), `Bạn đang dùng ${r.current}. `, ext(r.url, 'Xem và tải bản mới ↗'))
+          : h('div', { class: 'box' }, r.current === 'dev' ? `Bạn đang chạy bản tự build. Bản phát hành mới nhất là ${r.latest}.` : `Bạn đang dùng bản mới nhất (${r.current}).`));
+      }) }, 'Kiểm tra bản mới');
+      main.append(h('div', { class: 'stack about' },
+        h('div', { class: 'panel panel-b about-head' },
+          h('img', { class: 'about-logo', src: 'favicon.svg', alt: '' }),
+          h('div', { class: 'stack' },
+            h('div', null, h('h1', null, 'DrayPulse'), h('div', { class: 'muted' }, `Phiên bản ${me.version} · Giám sát router DrayTek Vigor · Phát triển bởi Linh Anh Digital`)),
+            h('p', null, 'Theo dõi router DrayTek, WAN, VPN và thiết bị trong mạng, cảnh báo qua Telegram và Zalo trong một phần mềm nhỏ gọn, giao diện tiếng Việt. Chạy trên Windows, Linux, macOS, Raspberry Pi, Docker và Home Assistant. Miễn phí, mã nguồn mở.'),
+            h('div', { class: 'row' }, checkBtn, btn(REPO_URL, 'Mã nguồn trên GitHub'), btn(REPO_URL + '/releases', 'Có gì mới'), h('a', { class: 'btn', href: '#/help' }, 'Hướng dẫn')),
+            upd)),
+        h('h2', null, 'Đơn vị phát triển'),
+        h('div', { class: 'panel panel-b stack' },
+          h('div', { class: 'row' }, h('img', { class: 'maker-logo', src: 'linhanh.png', alt: 'Logo Linh Anh Digital' }),
+            h('div', null, h('h2', null, 'Linh Anh Digital'), h('i', { class: 'slogan' }, '“Xây nền tảng số – Mở lối tăng trưởng.”'))),
+          h('p', null, 'DrayPulse được Linh Anh Digital lên ý tưởng và phát triển, với mong muốn giúp gia đình, cửa hàng và doanh nghiệp Việt theo dõi mạng dùng router DrayTek dễ dàng hơn mà không cần hệ thống giám sát phức tạp. Linh Anh Digital đồng hành cùng cá nhân và doanh nghiệp trong ',
+            h('b', null, 'thiết kế website'), ', ', h('b', null, 'SEO'), ' và ', h('b', null, 'Digital Marketing'), ', ứng dụng công nghệ và AI để giải quyết bài toán thực tế.'),
+          h('div', { class: 'row contacts' },
+            ext('https://linhanhdigital.com', '🌐 linhanhdigital.com'),
+            h('a', { href: 'tel:+84328083886' }, '📞 0328 083 886'),
+            ext('https://zalo.me/0328083886', '💬 Zalo'),
+            h('a', { href: 'mailto:hotro@linhanhdigital.com' }, '✉ hotro@linhanhdigital.com'),
+            ext('https://www.facebook.com/linhanhdigital/', '📘 Facebook'),
+            ext('https://www.tiktok.com/@linhanhdigital', '🎵 TikTok @linhanhdigital')),
+          h('div', { class: 'hint' }, '📍 Kim Ngọc 1, Bắc Tiên Hưng, Hưng Yên · 🕗 Thứ Hai – Thứ Bảy, 8:00 – 17:30')),
+        h('h2', null, 'Lưu ý'),
+        h('p', { class: 'hint' }, 'DrayPulse chỉ đọc dữ liệu từ router; tính năng chặn client là phần duy nhất thay đổi cấu hình router và tắt mặc định. Dữ liệu nằm trên máy chạy DrayPulse. Phần mềm chỉ kết nối ra ngoài khi bạn dùng tính năng cần tới: gửi cảnh báo qua Telegram hoặc Zalo, trợ lý AI, hay bấm “Kiểm tra bản mới” (hỏi GitHub).'),
+        h('p', { class: 'hint' }, '© 2026 DrayPulse · Ý tưởng & phát triển bởi ', ext('https://linhanhdigital.com', 'Linh Anh Digital'), ' · Mã nguồn theo giấy phép MIT. DrayTek và Vigor là nhãn hiệu của DrayTek Corp.; DrayPulse không phải sản phẩm của DrayTek.')));
     },
   };
 }

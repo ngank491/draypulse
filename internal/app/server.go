@@ -110,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 	admin("POST /api/admin/settings/test", s.testChannel)
 	admin("PUT /api/admin/routers/{id}/clients/{mac}/name", s.setClientName)
 	admin("GET /api/admin/backup", s.backup)
+	admin("POST /api/admin/update-check", s.updateCheck)
 
 	sub, _ := fs.Sub(webFS, "web")
 	files := http.FileServerFS(sub)
