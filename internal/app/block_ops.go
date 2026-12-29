@@ -70,7 +70,31 @@ func (h *Hub) refreshHasBlocks(rs *RState, routerID int64) {
 			}
 		}
 	}
-	rs.hasBlocks.Store(n > 0)
+	// pieces of a block that failed and could not be undone count too: the
+	// comparison removes them
+	rs.hasBlocks.Store(n > 0 || h.fwLeftovers(routerID))
+}
+
+// undoBlock puts the router back after a block that did not complete: the
+// device must not stay blocked without being listed. key was not stored, so
+// converging to the stored list removes it. The failed attempt's own deadline
+// may have passed, so a fresh one is used. Caller holds rs.blockMu.
+func (h *Hub) undoBlock(rs *RState, cfg Router, key, label string, rep *FwReport, cause error) error {
+	if rep == nil || !rep.Touched {
+		return cause // the router was only read
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	_, err := h.fwSync(ctx, rs, cfg.ID, "", key)
+	h.refreshHasBlocks(rs, cfg.ID)
+	if err == nil {
+		return fmt.Errorf("%w (đã hoàn tác trên router)", cause)
+	}
+	rs.hasBlocks.Store(true) // the comparison tries again
+	var eff effects
+	eff.add(nowMs(), "warning", "⚠️", fmt.Sprintf("Chặn %s không hoàn tất và chưa hoàn tác được trên router (%v): thiết bị có thể đang mất Internet. DrayPulse sẽ tự thử gỡ lại vài phút một lần", label, err), true)
+	h.apply(cfg, eff)
+	return fmt.Errorf("%w; chưa hoàn tác được trên router (%v), DrayPulse sẽ tự thử lại", cause, err)
 }
 
 // BlockDevice blocks a device by MAC: whatever IP it uses, its traffic to the
@@ -127,14 +151,15 @@ func (h *Hub) blockDevice(ctx context.Context, routerID int64, mac, ip, name, ho
 			return nil, err
 		}
 	}
+	label := fmt.Sprintf("thiết bị %s (%s)", firstNonEmpty(name, host, mac), mac)
 	rep, err := h.fwSync(ctx, rs, routerID, fwKeyMAC(mac), "")
 	if err != nil {
-		return nil, err
+		return nil, h.undoBlock(rs, cfg, fwKeyMAC(mac), label, rep, err)
 	}
 	now := nowMs()
 	d := Device{MAC: mac, Name: name, Host: host, Note: note, ByUser: by, At: now, MatchHost: matchHost, Origin: origin, IPs: []string{}}
 	if err := h.st.AddDevice(routerID, d); err != nil {
-		return nil, err
+		return nil, h.undoBlock(rs, cfg, fwKeyMAC(mac), label, &FwReport{Touched: true}, err)
 	}
 	h.st.DeleteSuggestion(routerID, mac)
 	rs.hasBlocks.Store(true)
@@ -189,11 +214,11 @@ func (h *Hub) BlockClient(ctx context.Context, routerID int64, ip, mac, name, no
 	}
 	rep, err := h.fwSync(ctx, rs, routerID, fwKeyIP(ip), "")
 	if err != nil {
-		return nil, err
+		return nil, h.undoBlock(rs, cfg, fwKeyIP(ip), "IP "+ip, rep, err)
 	}
 	b := Block{IP: ip, Name: name, Note: note, ByUser: by, At: nowMs()}
 	if err := h.st.AddBlock(routerID, b); err != nil {
-		return nil, err
+		return nil, h.undoBlock(rs, cfg, fwKeyIP(ip), "IP "+ip, &FwReport{Touched: true}, err)
 	}
 	rs.hasBlocks.Store(true)
 	var eff effects
@@ -349,14 +374,18 @@ func (h *Hub) reconcileBlocks(ctx context.Context, rs *RState) {
 		for _, k := range rep.Removed {
 			dr.Extra = append(dr.Extra, k[strings.Index(k, ":")+1:])
 		}
-		if len(dr.Readded) > 0 || rep.MovedUp > 0 || rep.FilterOn || rep.RuleSet {
-			msg := "Đối chiếu với router: "
-			if len(dr.Readded) > 0 {
-				msg += fmt.Sprintf("đã tạo lại cấu hình chặn cho %s", strings.Join(dr.Readded, ", "))
-			} else {
-				msg += "đã sửa lại luật chặn"
-			}
-			eff.add(now, "warning", "🔁", msg+fwNote(rep), now-rs.blockErrNotified >= 3600_000)
+		h.refreshHasBlocks(rs, cfg.ID)
+		var did []string
+		if len(dr.Readded) > 0 {
+			did = append(did, "đã tạo lại cấu hình chặn cho "+strings.Join(dr.Readded, ", "))
+		} else if rep.MovedUp > 0 || rep.FilterOn || rep.RuleSet {
+			did = append(did, "đã sửa lại luật chặn")
+		}
+		if len(dr.Extra) > 0 {
+			did = append(did, "đã gỡ mục chặn không có trong danh sách: "+strings.Join(dr.Extra, ", "))
+		}
+		if len(did) > 0 {
+			eff.add(now, "warning", "🔁", "Đối chiếu với router: "+strings.Join(did, "; ")+fwNote(rep), now-rs.blockErrNotified >= 3600_000)
 			if now-rs.blockErrNotified >= 3600_000 {
 				rs.blockErrNotified = now
 			}
@@ -536,6 +565,27 @@ func (h *Hub) UnblockAll(ctx context.Context, routerID int64, by string) (int, e
 	eff.add(nowMs(), "warning", "✅", msg, true)
 	h.apply(cfg, eff)
 	return n, nil
+}
+
+// ReleaseRouter removes DrayPulse's blocks from a router that is about to be
+// deleted: afterwards nothing here would remember them.
+func (h *Hub) ReleaseRouter(ctx context.Context, routerID int64, by string) error {
+	if h.get(routerID) == nil {
+		return nil
+	}
+	devs, err := h.st.ListDevices(routerID)
+	if err != nil {
+		return err
+	}
+	blocks, err := h.st.ListBlocks(routerID)
+	if err != nil {
+		return err
+	}
+	if len(devs)+len(blocks) == 0 && !h.fwLeftovers(routerID) {
+		return nil
+	}
+	_, err = h.UnblockAll(ctx, routerID, by)
+	return err
 }
 
 // legacyBindCleanup removes Bind IP to MAC entries of DrayPulse 0.4–0.6 and

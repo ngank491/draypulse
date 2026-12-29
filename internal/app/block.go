@@ -170,6 +170,7 @@ type bindOps struct {
 	cli   *cliClient
 	ctx   context.Context
 	trace func(cmd, out string, err error) // diagnostics: every firewall command
+	wrote bool                             // a firewall change was sent (it may have taken effect even if it failed)
 }
 
 func (o *bindOps) run(cmd string) (string, error) {

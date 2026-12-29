@@ -1899,7 +1899,17 @@ function routerForm(r, view, sys) {
   } }];
   if (!isNew) actions.unshift({ t: 'Xoá router', cls: 'danger', fn: async close => {
     if (!confirm(`Xoá router “${r.name}” cùng toàn bộ lịch sử, thiết bị và sự kiện?`)) return;
-    try { await api('DELETE', `/api/admin/routers/${r.id}`); close(); toast('Đã xoá'); refresh(); } catch (e) { toast(e.message, 'bad'); }
+    const url = `/api/admin/routers/${r.id}`;
+    toast('Đang xoá router…');
+    try {
+      try { await api('DELETE', url); } catch (e) {
+        if (e.status !== 409) throw e;
+        // the blocks could not be removed from the router: only the admin can decide
+        if (!confirm(`${e.message}\n\nNếu vẫn xoá, các thiết bị đang bị chặn sẽ tiếp tục bị router chặn cho đến khi bạn tự xoá luật “DrayPulse” trong Firewall của router. Vẫn xoá?`)) return;
+        await api('DELETE', url + '?force=1');
+      }
+      close(); toast('Đã xoá'); refresh();
+    } catch (e) { toast(e.message, 'bad'); }
   } });
   modal(isNew ? 'Thêm router DrayTek' : 'Sửa router: ' + r.name, h('div', { class: 'form' },
     field('Tên hiển thị', name), field('Loại', mode), pullBox,

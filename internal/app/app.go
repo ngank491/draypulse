@@ -112,26 +112,46 @@ func Main(args []string) error {
 	return Run(ctx, cfg)
 }
 
-// healthcheck is used by Docker (the scratch image has no curl).
+// healthcheck is used by Docker (the scratch image has no curl). It reads the
+// same environment and Home Assistant options as the server.
 func healthcheck() error {
-	_, port, err := net.SplitHostPort(env("DRAYPULSE_LISTEN", ":8080"))
+	cfg, err := parseConfig(nil)
 	if err != nil {
 		return err
 	}
-	scheme := "http"
-	if env("DRAYPULSE_TLS", "") != "" {
-		scheme = "https"
-	}
-	c := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
-	resp, err := c.Get(scheme + "://127.0.0.1:" + port + "/healthz")
+	return checkHealth(cfg)
+}
+
+func checkHealth(cfg *Config) error {
+	host, port, err := net.SplitHostPort(cfg.Listen)
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("healthz %d", resp.StatusCode)
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
 	}
-	return nil
+	// the server may also have been given flags (-tls), which are not visible
+	// here: when the expected scheme fails, try the other one
+	schemes := []string{"http", "https"}
+	if cfg.TLS != "" {
+		schemes = []string{"https", "http"}
+	}
+	c := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	var first error
+	for _, scheme := range schemes {
+		resp, err := c.Get(scheme + "://" + net.JoinHostPort(host, port) + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				return nil
+			}
+			err = fmt.Errorf("healthz %d", resp.StatusCode)
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 // resetPassword: draypulse reset-password [-data dir] <username> <new password>

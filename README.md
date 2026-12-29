@@ -114,7 +114,7 @@ Image Docker/Home Assistant chỉ được CI build khi đẩy tag phiên bản 
 | `-tls auto` / `DRAYPULSE_TLS=auto` | Bật HTTPS bằng chứng chỉ tự ký, lưu trong thư mục dữ liệu |
 | `-tls-cert`, `-tls-key` | Dùng chứng chỉ riêng của bạn |
 | `DRAYPULSE_ADMIN_PASSWORD` | Tạo admin ngay ở lần chạy đầu, không cần mã khởi tạo |
-| `-trust-proxy` | Tin header `X-Forwarded-*` (chỉ bật khi đứng sau reverse proxy) |
+| `-trust-proxy` | Tin header `X-Forwarded-*` (chỉ bật khi đứng sau reverse proxy). IP người dùng là địa chỉ **cuối** trong `X-Forwarded-For`, do chính proxy thêm vào |
 | `-syslog` / `DRAYPULSE_SYSLOG` | Cổng UDP nhận syslog từ router (mặc định `:514,:5514`; 514 cần root/CAP_NET_BIND_SERVICE; `off` để tắt) |
 | `-demo` | Tạo một router Vigor2927 mô phỏng (SNMP + Telnet giả lập chạy bên trong) để dùng thử |
 

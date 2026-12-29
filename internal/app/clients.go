@@ -164,6 +164,18 @@ func (h *Hub) updateClients(rs *RState, now int64) {
 		ip, host, comment, dhcp, arp, iface, port, vlan string
 		strong, failed                                  bool
 	}
+	// a table that could not be read keeps its old rows: presence is judged by
+	// when ARP was really read, and ports only from the same round (without the
+	// CLI, ARP may come from SNMP while the port table is an old one)
+	arpAt, portAt := rs.SectionAt["arp"], rs.SectionAt["bridge_host"]
+	portsFresh := portAt+45_000 >= arpAt
+	seenAt := arpAt
+	if portsFresh {
+		seenAt = max(seenAt, portAt)
+	}
+	if seenAt == 0 {
+		seenAt = now
+	}
 	seen := map[string]*obs{}
 	get := func(mac string) *obs {
 		o := seen[mac]
@@ -205,7 +217,7 @@ func (h *Hub) updateClients(rs *RState, now int64) {
 		}
 	}
 	for _, b := range sec["bridge_host"] {
-		if truthy(b["local"]) {
+		if truthy(b["local"]) || !portsFresh {
 			continue
 		}
 		if o := seen[normMAC(b["mac-address"])]; o != nil { // only devices that have an IP
@@ -232,7 +244,29 @@ func (h *Hub) updateClients(rs *RState, now int64) {
 		}
 	}
 
+	// who holds an IP now: a live ARP entry beats another one, which beats a
+	// lease. Names bound to an IP belong to that device, not to one that had
+	// the IP before.
+	rank := func(o *obs) int {
+		switch {
+		case o == nil || o.ip == "":
+			return 0
+		case o.strong:
+			return 3
+		case o.arp != "" && !o.failed:
+			return 2
+		}
+		return 1
+	}
+	holder := map[string]int{}
+	for _, o := range seen {
+		holder[o.ip] = max(holder[o.ip], rank(o))
+	}
+
 	update := func(c *Client, o *obs) {
+		if o != nil && !portsFresh {
+			o.port = c.Port // not known this time
+		}
 		if o != nil {
 			if c.IP != o.ip {
 				c.IP, c.Resolved, c.ResolvedSrc, c.ResolvedAt, c.dirty = o.ip, "", "", 0, true
@@ -252,9 +286,16 @@ func (h *Hub) updateClients(rs *RState, now int64) {
 		if o != nil {
 			comment = o.comment
 		}
+		hasIP := rank(o) >= holder[c.IP]
+		byIP := func(names map[string]string) string {
+			if !hasIP {
+				return ""
+			}
+			return names[c.IP]
+		}
 		name, src := "", ""
-		for _, cand := range [][2]string{{rs.aliases[c.MAC], "alias"}, {monIP[c.IP], "device"}, {c.Host, "dhcp"}, {comment, "comment"},
-			{dns[c.IP], "dns"}, {firstNonEmpty(neighMAC[c.MAC], neighIP[c.IP]), "neighbor"}, {c.Resolved, c.ResolvedSrc}} {
+		for _, cand := range [][2]string{{rs.aliases[c.MAC], "alias"}, {byIP(monIP), "device"}, {c.Host, "dhcp"}, {comment, "comment"},
+			{byIP(dns), "dns"}, {firstNonEmpty(neighMAC[c.MAC], byIP(neighIP)), "neighbor"}, {c.Resolved, c.ResolvedSrc}} {
 			if strings.TrimSpace(cand[0]) != "" {
 				name, src = strings.TrimSpace(cand[0]), cand[1]
 				break
@@ -266,14 +307,14 @@ func (h *Hub) updateClients(rs *RState, now int64) {
 		strong, failed := o != nil && o.strong, o != nil && o.failed
 		switch {
 		case strong:
-			c.LastSeen = now
+			c.LastSeen = max(c.LastSeen, seenAt)
 			if !c.Online {
-				c.Online, c.Since, c.dirty = true, now, true
+				c.Online, c.Since, c.dirty = true, seenAt, true
 			}
-		case c.Online && (failed || now-c.LastSeen > clientIdle):
+		case c.Online && (failed || seenAt-c.LastSeen > clientIdle):
 			c.Online, c.LastSession, c.Since, c.dirty = false, c.LastSeen-c.Since, c.LastSeen, true
 		}
-		if c.IP != "" && resolverSources[c.NameSrc] {
+		if o != nil && hasIP && c.IP != "" && resolverSources[c.NameSrc] { // whoever answers at the IP must be this device
 			ttl := int64(3600_000)
 			if c.Resolved != "" {
 				ttl = 6 * 3600_000
@@ -320,6 +361,19 @@ func (h *Hub) updateClients(rs *RState, now int64) {
 	h.apply(cfg, eff)
 	for _, j := range jobs {
 		h.resolver.enqueue(j)
+	}
+}
+
+// pruneClients forgets the clients that Purge removed from the database.
+func (h *Hub) pruneClients(before int64) {
+	for _, rs := range h.all() {
+		rs.mu.Lock()
+		for mac, c := range rs.Clients {
+			if !c.Online && max(c.LastSeen, c.FirstSeen) < before {
+				delete(rs.Clients, mac)
+			}
+		}
+		rs.mu.Unlock()
 	}
 }
 

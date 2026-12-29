@@ -98,6 +98,7 @@ type syslogServer struct {
 	byIP    map[string]int64 // source IP → router id
 	byName  map[string]int64 // syslog host name → router id (only when unique)
 	at      time.Time
+	gen     int                        // bumped by Invalidate: a map built before it is not kept
 	lastMsg map[int64]map[string]int64 // de-duplication per router
 	perMin  map[int64]int
 	minute  int64
@@ -148,6 +149,7 @@ func (s *syslogServer) Addr() string {
 func (s *syslogServer) Invalidate() {
 	s.mu.Lock()
 	s.byIP = nil
+	s.gen++
 	s.mu.Unlock()
 }
 
@@ -155,45 +157,60 @@ func (s *syslogServer) Invalidate() {
 // extra sender IPs configured for it, or by its name in the syslog header.
 func (s *syslogServer) routerFor(ip, host string) (int64, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.byIP == nil || time.Since(s.at) > time.Minute {
-		s.byIP, s.byName, s.at = map[string]int64{}, map[string]int64{}, time.Now()
-		names := map[string][]int64{}
-		for _, rs := range s.h.all() {
-			rs.mu.RLock()
-			cfg, ident := rs.cfg, rs.Identity
-			rs.mu.RUnlock()
-			for _, extra := range cfg.Opts.SyslogFrom {
-				s.byIP[extra] = cfg.ID
-			}
-			if ident != "" {
-				names[strings.ToLower(ident)] = append(names[strings.ToLower(ident)], cfg.ID)
-			}
-			if cfg.Host == "" || cfg.Mode == "demo" { // the demo's 127.0.0.1 is not a real sender
-				continue
-			}
-			if net.ParseIP(cfg.Host) != nil {
-				s.byIP[cfg.Host] = cfg.ID
-				continue
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			addrs, _ := net.DefaultResolver.LookupHost(ctx, cfg.Host)
-			cancel()
-			for _, a := range addrs {
-				s.byIP[a] = cfg.ID
-			}
+	byIP, byName, gen := s.byIP, s.byName, s.gen
+	stale := byIP == nil || time.Since(s.at) > time.Minute
+	s.mu.Unlock()
+	if stale {
+		byIP, byName = s.senderMaps()
+		s.mu.Lock()
+		if s.gen == gen {
+			s.byIP, s.byName, s.at = byIP, byName, time.Now()
 		}
-		for n, ids := range names {
-			if len(ids) == 1 && n != "draytek" && n != "vigor" {
-				s.byName[n] = ids[0]
-			}
-		}
+		s.mu.Unlock()
 	}
-	if id, ok := s.byIP[ip]; ok {
+	if id, ok := byIP[ip]; ok {
 		return id, true
 	}
-	id, ok := s.byName[strings.ToLower(host)]
+	id, ok := byName[strings.ToLower(host)]
 	return id, ok
+}
+
+// senderMaps builds the address and name maps. It takes every router's lock
+// and may wait for DNS, so s.mu must not be held; the maps are never changed
+// once returned.
+func (s *syslogServer) senderMaps() (byIP, byName map[string]int64) {
+	byIP, byName = map[string]int64{}, map[string]int64{}
+	names := map[string][]int64{}
+	for _, rs := range s.h.all() {
+		rs.mu.RLock()
+		cfg, ident := rs.cfg, rs.Identity
+		rs.mu.RUnlock()
+		for _, extra := range cfg.Opts.SyslogFrom {
+			byIP[extra] = cfg.ID
+		}
+		if ident != "" {
+			names[strings.ToLower(ident)] = append(names[strings.ToLower(ident)], cfg.ID)
+		}
+		if cfg.Host == "" || cfg.Mode == "demo" { // the demo's 127.0.0.1 is not a real sender
+			continue
+		}
+		if net.ParseIP(cfg.Host) != nil {
+			byIP[cfg.Host] = cfg.ID
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		addrs, _ := net.DefaultResolver.LookupHost(ctx, cfg.Host)
+		cancel()
+		for _, a := range addrs {
+			byIP[a] = cfg.ID
+		}
+	}
+	for n, ids := range names {
+		if len(ids) == 1 && n != "draytek" && n != "vigor" {
+			byName[n] = ids[0]
+		}
+	}
+	return byIP, byName
 }
 
 func (s *syslogServer) serve(pc net.PacketConn) {
@@ -296,6 +313,9 @@ func (h *Hub) observeSyslog(id int64, m syslogMsg, now int64, s *syslogServer) {
 	if rs == nil {
 		return
 	}
+	// before rs.mu: the syslog lock and a router's lock are never held together
+	icon, msg, ok := syslogEvent(m)
+	ok = ok && s.allow(id, msg, now)
 	var eff effects
 	rs.mu.Lock()
 	row := Row{"time": strconv.FormatInt(now, 10), "facility": m.Facility, "severity": strconv.Itoa(m.Severity), "message": m.Text}
@@ -310,8 +330,7 @@ func (h *Hub) observeSyslog(id int64, m syslogMsg, now int64, s *syslogServer) {
 			rs.addFlow(f)
 		}
 	}
-	icon, msg, ok := syslogEvent(m)
-	if ok && s.allow(id, msg, now) {
+	if ok {
 		eff.add(now, "info", icon, msg, false)
 	}
 	h.finish(rs, &eff, now)

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/gosnmp/gosnmp"
 )
@@ -18,6 +19,8 @@ type simSNMP struct {
 	community string
 	refresh   func() map[string]gosnmp.SnmpPDU
 	conn      net.PacketConn
+
+	drop atomic.Value // string: requests for OIDs under it get no answer (tests)
 
 	mu   sync.Mutex
 	oids []string // sorted
@@ -81,6 +84,19 @@ func (s *simSNMP) pdu(o string) gosnmp.SnmpPDU {
 	return p
 }
 
+func (s *simSNMP) lost(vars []gosnmp.SnmpPDU) bool {
+	oid, _ := s.drop.Load().(string)
+	if oid == "" {
+		return false
+	}
+	for _, v := range vars {
+		if strings.HasPrefix("."+strings.TrimPrefix(v.Name, ".")+".", "."+oid+".") {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *simSNMP) serve() {
 	buf := make([]byte, 65535)
 	dec := &gosnmp.GoSNMP{}
@@ -92,6 +108,9 @@ func (s *simSNMP) serve() {
 		req, err := dec.SnmpDecodePacket(append([]byte(nil), buf[:n]...))
 		if err != nil || req.Community != s.community || req.Version == gosnmp.Version3 {
 			continue // wrong community: real agents stay silent
+		}
+		if s.lost(req.Variables) {
+			continue
 		}
 		s.mu.Lock()
 		s.load()

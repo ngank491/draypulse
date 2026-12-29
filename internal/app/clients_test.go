@@ -122,7 +122,13 @@ func TestClientPresenceAndNames(t *testing.T) {
 	if pi.Online || pi.Since != t0 || pi.LastSession != 0 {
 		t.Fatalf("pi offline = %+v", pi)
 	}
-	// camera has no traffic for > 5 minutes → offline by idle timeout
+	// camera has no traffic for > 5 minutes → offline by idle timeout, but only
+	// once ARP was really read again
+	h.updateClients(rs, t0+clientIdle+60_000)
+	if cam := clientOf(rs, "48:EA:63:00:00:02"); !cam.Online {
+		t.Fatalf("no new data says nothing about the camera: %+v", cam)
+	}
+	h.observeSection(rs, "arp", nil, t0+clientIdle+60_000)
 	h.updateClients(rs, t0+clientIdle+60_000)
 	if cam := clientOf(rs, "48:EA:63:00:00:02"); cam.Online {
 		t.Fatalf("idle camera still online: %+v", cam)
@@ -243,7 +249,7 @@ func TestZaloChannel(t *testing.T) {
 
 	n.Alert(Targets{Zalo: "zl-group"}, "🔴 [R] WAN mất Internet")
 	n.Alert(Targets{Zalo: "zl-group"}, "🟢 [R] WAN có Internet")
-	n.flush(context.Background())
+	flushAll(n)
 	bot.mu.Lock()
 	if len(bot.sent) != 2 || bot.path[0] != "/bot"+tok+"/sendMessage" {
 		t.Fatalf("sent=%v path=%v", bot.sent, bot.path)
@@ -252,13 +258,13 @@ func TestZaloChannel(t *testing.T) {
 		t.Fatalf("payload = %v", bot.sent)
 	}
 	bot.mu.Unlock()
-	if left, _ := st.DueOutbox(nowMs()+1, 10); len(left) != 0 {
+	if left, _ := st.DueOutbox("", nowMs()+1, 10); len(left) != 0 {
 		t.Fatalf("outbox not drained: %v", left)
 	}
 	// Telegram has no token: its messages are not sent but also not lost
 	n.Send("telegram", "999", "x")
-	n.flush(context.Background())
-	if left, _ := st.DueOutbox(nowMs()+1, 10); len(left) != 1 || left[0].Channel != "telegram" {
+	flushAll(n)
+	if left, _ := st.DueOutbox("", nowMs()+1, 10); len(left) != 1 || left[0].Channel != "telegram" {
 		t.Fatalf("telegram message must wait for a token: %v", left)
 	}
 
@@ -272,7 +278,7 @@ func TestZaloChannel(t *testing.T) {
 		return len(r) == 1 && r[0].ChatID == "zl-123" && r[0].Name == "Anh Lan"
 	})
 	time.Sleep(4 * time.Second) // let it poll again: same message must not be answered twice
-	n.flush(context.Background())
+	flushAll(n)
 	bot.mu.Lock()
 	defer bot.mu.Unlock()
 	replies := 0
