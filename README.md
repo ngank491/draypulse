@@ -126,7 +126,7 @@ Trên router (Web UI hoặc Telnet/SSH từ LAN), với `192.168.1.4` là máy c
    ```
    mngt snmp -e 1 -b 1 -g <Community> -m 192.168.1.4
    ```
-2. **SSH/Telnet** (nên có) – *System Maintenance → Management*: bật SSH Server cho LAN. Không bật "Allow management from the Internet".
+2. **SSH/Telnet** (nên có) – *System Maintenance → Management*: bật SSH Server cho LAN. Không bật "Allow management from the Internet". DrayPulse lưu khoá SSH của router ở lần đăng nhập đầu; nếu khoá đổi, DrayPulse cảnh báo và không gửi mật khẩu cho tới khi bạn chấp nhận khoá mới.
 3. **Syslog** (tuỳ chọn) – *System Maintenance → SysLog / Mail Alert*:
    ```
    sys syslog -a 1 -s 1 -i 192.168.1.4 -d 514 -f 0 -v 1 -w 1 -r 1 -e 0
@@ -135,11 +135,13 @@ Trên router (Web UI hoặc Telnet/SSH từ LAN), với `192.168.1.4` là máy c
 
 Form **Thêm router** có mục **🛠 Tạo lệnh cấu hình router** sinh sẵn community ngẫu nhiên và các lệnh trên cho đúng router của bạn.
 
-| Model đã đối chiếu dữ liệu thật | Nguồn |
+| Model | Mức kiểm tra |
 |---|---|
-| Vigor 2927 / 2927Lac (DrayOS 4.4–4.5) | walk SNMP, `sys version`, `show status`, `wan status` |
-| Vigor 2962 (4.3) | walk SNMP |
-| Vigor 3912S (4.4) | `ip arp status`, `srv dhcp status`, `ip ping` (User Guide) |
+| Vigor 3912S (4.4.3.2), Vigor2926 plus (4.4.3) | Đã thử trên router thật |
+| Vigor 2927 / 2927Lac (4.4–4.5) | Theo mẫu output đã công bố (`sys version`, `show status`, `wan status`), chưa thử trên router thật |
+| Vigor 2962 (4.3) | Theo walk SNMP đã công bố, chưa thử trên router thật |
+
+Dữ liệu test trong repo được viết lại theo định dạng của các nguồn ở [docs/DRAYTEK-NGUON.md](docs/DRAYTEK-NGUON.md), với số liệu giả.
 
 Vigor 3900/2960 (Linux, CLI khác) và DrayOS 5 (Vigor 2136ax/2767/167, CLI `vigor>`) chưa được hỗ trợ đầy đủ qua CLI; SNMP chuẩn vẫn dùng được.
 

@@ -90,6 +90,8 @@ func (s *Server) Handler() http.Handler {
 	user("GET /api/routers/{id}/syslog", s.syslogStatus)
 	user("GET /api/routers/{id}/flows", s.routerFlows)
 	admin("POST /api/admin/routers/{id}/cli", s.runCLI)
+	admin("GET /api/admin/routers/{id}/ssh-key", s.sshKey)
+	admin("POST /api/admin/routers/{id}/ssh-key", s.acceptSSHKey)
 	admin("GET /api/admin/dhcp-scan", s.dhcpScanLast)
 	admin("POST /api/admin/dhcp-scan", s.dhcpScanNow)
 	admin("POST /api/admin/routers/{id}/syslog-source", s.addSyslogSource)
@@ -1577,6 +1579,52 @@ func (s *Server) runCLI(w http.ResponseWriter, r *http.Request, u *User) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"cmd": in.Cmd, "output": out[in.Cmd]})
+}
+
+// ---------- SSH host key ----------
+
+// sshEndpoint is the saved SSH address of a router ("" when it does not use SSH).
+func sshEndpoint(r *Router) string {
+	if r.Mode != "pull" || r.Opts.CLI != "ssh" {
+		return ""
+	}
+	return newCLIClient(CLIConfig{Proto: "ssh", Host: r.Host, Port: r.Opts.CLIPort}).addr()
+}
+
+func (s *Server) sshKey(w http.ResponseWriter, r *http.Request, u *User) {
+	rt, err := s.st.GetRouter(pathID(r, "id"))
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	known, offered := "", ""
+	if addr := sshEndpoint(rt); addr != "" {
+		if known, offered, err = s.hub.hostKeys.status(addr); err != nil {
+			serverErr(w, err)
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]string{"known": known, "offered": offered})
+}
+
+func (s *Server) acceptSSHKey(w http.ResponseWriter, r *http.Request, u *User) {
+	var in struct {
+		Fingerprint string `json:"fingerprint"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	rt, err := s.st.GetRouter(pathID(r, "id"))
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	if err := s.hub.hostKeys.accept(sshEndpoint(rt), in.Fingerprint); err != nil {
+		errJSON(w, 409, err.Error())
+		return
+	}
+	s.st.AddEvent(rt.ID, nowMs(), "info", u.Username+" đã chấp nhận khoá SSH mới của router: "+in.Fingerprint)
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 // ---------- rogue DHCP scan ----------

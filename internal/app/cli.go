@@ -83,6 +83,9 @@ type cliClient struct {
 	// reads and pings step aside for them (a router pinging many devices
 	// keeps the session busy all the time).
 	urgent atomic.Int32
+
+	keys     *hostKeys // SSH only
+	routerID int64     // 0 while testing an unsaved router
 }
 
 // lockUrgent takes the session ahead of routine commands.
@@ -217,8 +220,12 @@ func sshBusyCheck(conn net.Conn) (net.Conn, error) {
 	return peekConn{conn, br}, nil
 }
 
+func (c *cliClient) addr() string {
+	return net.JoinHostPort(c.cfg.Host, strconv.Itoa(c.cfg.Port))
+}
+
 func (c *cliClient) dial(ctx context.Context) (*cliConn, error) {
-	addr := net.JoinHostPort(c.cfg.Host, strconv.Itoa(c.cfg.Port))
+	addr := c.addr()
 	d := net.Dialer{Timeout: 8 * time.Second}
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -238,6 +245,11 @@ func (c *cliClient) dial(ctx context.Context) (*cliConn, error) {
 		cc.startReader()
 		return cc, nil
 	}
+	check, err := c.keys.check(addr, c.routerID)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
 	cfg := &ssh.ClientConfig{
 		User: c.cfg.User,
 		Auth: []ssh.AuthMethod{ssh.Password(c.cfg.Pass), ssh.KeyboardInteractive(func(_, _ string, qs []string, _ []bool) ([]string, error) {
@@ -247,8 +259,7 @@ func (c *cliClient) dial(ctx context.Context) (*cliConn, error) {
 			}
 			return ans, nil
 		})},
-		// DrayTek devices ship self-generated host keys; there is no PKI to verify against.
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: check.verify,
 		Timeout:         8 * time.Second,
 	}
 	// Older DrayOS builds only offer legacy algorithms; allow them (read-only use).
@@ -256,15 +267,19 @@ func (c *cliClient) dial(ctx context.Context) (*cliConn, error) {
 		"diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1", "diffie-hellman-group1-sha1", "diffie-hellman-group-exchange-sha256"}
 	cfg.Ciphers = []string{"aes128-gcm@openssh.com", "aes256-gcm@openssh.com", "chacha20-poly1305@openssh.com",
 		"aes128-ctr", "aes192-ctr", "aes256-ctr", "aes128-cbc", "3des-cbc"}
-	cfg.HostKeyAlgorithms = []string{"ssh-ed25519", "ecdsa-sha2-nistp256", "rsa-sha2-256", "rsa-sha2-512", "ssh-rsa"}
+	cfg.HostKeyAlgorithms = check.algorithms([]string{"ssh-ed25519", "ecdsa-sha2-nistp256", "rsa-sha2-256", "rsa-sha2-512", "ssh-rsa"})
 	sc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
 	if err != nil {
 		conn.Close()
+		if check.err != nil {
+			return nil, check.err
+		}
 		if strings.Contains(err.Error(), "unable to authenticate") {
 			return nil, errors.New("SSH: sai user hoặc mật khẩu router")
 		}
 		return nil, fmt.Errorf("SSH: %v", err)
 	}
+	check.loggedIn()
 	client := ssh.NewClient(sc, chans, reqs)
 	sess, err := client.NewSession()
 	if err != nil {
