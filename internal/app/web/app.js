@@ -55,6 +55,7 @@ async function api(method, path, body) {
 }
 
 function toast(msg, kind = '') {
+  for (const x of $('#toasts').children) if (x.textContent === String(msg)) x.remove(); // repeated polling errors show once
   const t = h('div', { class: 'toast ' + kind }, msg);
   $('#toasts').append(t);
   setTimeout(() => t.remove(), kind === 'bad' ? 7000 : 3500);
@@ -146,7 +147,12 @@ function tablePanel(title, key, extra) {
   const panel = {
     el, state,
     last: null,
-    draw(cols, rows, opts = {}) { this.last = [cols, rows, opts]; fill(body, table(cols, rows, { ...opts, state, rerender: () => this.redraw() })); count.textContent = rows.length ? `(${rows.length})` : ''; },
+    draw(cols, rows, opts = {}) { this.last = [cols, rows, opts]; 
+      const x = body.firstChild ? body.firstChild.scrollLeft : 0; // a refresh must not scroll a wide table back
+      fill(body, table(cols, rows, { ...opts, state, rerender: () => this.redraw() }));
+      if (x) body.firstChild.scrollLeft = x;
+      count.textContent = rows.length ? `(${rows.length})` : '';
+    },
     redraw() { if (this.last) this.draw(...this.last); },
   };
   return panel;
@@ -207,6 +213,14 @@ async function boot() {
   route();
 }
 
+function themeButton() {
+  const b = h('button', { type: 'button', class: 'sm theme-btn', onclick: () => theme.set(theme.now() === 'dark' ? 'light' : 'dark') });
+  const draw = () => { const dark = theme.now() === 'dark', t = dark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'; b.textContent = dark ? '☀' : '☾'; b.title = t; b.setAttribute('aria-label', t); };
+  themeButton.draw = draw; draw();
+  return b;
+}
+document.addEventListener('themechange', () => themeButton.draw && themeButton.draw());
+
 function shell() {
   const navItems = [['#/', 'Tổng quan'], ['#/events', 'Sự kiện']];
   const helpItem = ['#/help', 'Hướng dẫn'];
@@ -218,11 +232,13 @@ function shell() {
   }, t)));
   const top = h('header', { class: 'top' }, h('div', { class: 'top-in' },
     h('a', { class: 'logo', href: '#/' }, h('img', { src: 'favicon.svg', alt: '' }), 'DrayPulse'), nav,
-    h('div', { class: 'user' },
-      h('a', { href: '#/account', class: 'name', title: 'Tài khoản' }, me.username + (me.role === 'admin' ? ' (admin)' : '')),
+    h('div', { class: 'user' }, themeButton(),
+      h('a', { href: '#/account', class: 'name', title: 'Tài khoản và giao diện' }, h('span', { class: 'long' }, me.username + (me.role === 'admin' ? ' (admin)' : '')), h('span', { class: 'short', 'aria-hidden': 'true' }, me.username.slice(0, 1).toUpperCase())),
       h('button', { class: 'sm', onclick: async () => { await api('POST', '/api/logout').catch(() => { }); me = null; showAuth(); } }, 'Đăng xuất'))));
   const main = h('main');
   fill($('#app'), top, main);
+  const on = nav.querySelector('.on');
+  if (on) nav.scrollLeft = on.offsetLeft - (nav.clientWidth - on.offsetWidth) / 2; // narrow screens
   return main;
 }
 
@@ -269,7 +285,7 @@ function authForm(title, sub, fields, btnText, submit) {
     e.preventDefault(); err.textContent = ''; btn.disabled = true;
     try { await submit(); } catch (x) { err.textContent = x.message; } finally { btn.disabled = false; }
   } }, h('h1', null, h('img', { src: 'favicon.svg', alt: '' }), title), h('p', { class: 'muted' }, sub), fields, err, btn);
-  fill($('#app'), h('div', { class: 'auth' }, form));
+  fill($('#app'), h('div', { class: 'auth' }, h('div', { class: 'auth-theme' }, themeButton()), form));
   form.querySelector('input').focus();
 }
 
@@ -386,7 +402,7 @@ const TABS = [['overview', 'Tổng quan'], ['wan', 'WAN'], ['devices', 'Thiết 
 
 function routerPage(id, tab) {
   if (!TABS.some(t => t[0] === tab)) tab = 'overview';
-  let head, tabsEl, body, view;
+  let head, tabsEl, body, view, shownTab = false;
   const t = ({ overview: tabOverview, wan: tabWan, devices: tabDevices, map: tabMap, ports: tabPorts, clients: tabClients, vlan: tabVlan, ppp: tabPpp, ip: tabIp, syslog: tabSyslog, audit: tabAudit, events: tabEvents })[tab](id);
   return {
     every: 5000,
@@ -415,72 +431,200 @@ function routerPage(id, tab) {
       fill(tabsEl, TABS.map(([k, label]) => h('a', { href: `#/r/${id}/${k}`, class: k === tab ? 'on' : null }, label,
         k === 'clients' && view.clientsTotal ? h('span', { class: 'n', title: 'đang hoạt động / tổng' }, view.clientsOnline + '/' + view.clientsTotal) :
         counts[k] && counts[k][0] ? h('span', { class: 'n ' + (counts[k][1] ? 'bad' : '') }, counts[k][1] ? counts[k][1] + '/' + counts[k][0] : counts[k][0]) : null)));
+      const on = tabsEl.querySelector('.on');
+      if (!shownTab) { shownTab = true; tabsEl.scrollLeft = on.offsetLeft - (tabsEl.clientWidth - on.offsetWidth) / 2; } // narrow screens
       t.update(view);
     },
   };
 }
 
-// --- overview tab with history charts
+// --- overview tab: problems, gauges, ports, WANs, history, devices, subnets
+// ring gauge with green/amber/red zones like Grafana's
+function gauge(label, value, { warn = 75, crit = 90, text, sub, href, title } = {}) {
+  const A0 = 135, SWEEP = 270, C = 60;
+  const pt = (r, a) => { const x = a * Math.PI / 180; return (C + r * Math.cos(x)).toFixed(2) + ',' + (C + r * Math.sin(x)).toFixed(2); };
+  const arc = (r, p0, p1) => { const a0 = A0 + SWEEP * p0 / 100, a1 = A0 + SWEEP * p1 / 100; return `M${pt(r, a0)}A${r},${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${pt(r, a1)}`; };
+  const v = value == null ? null : Math.min(100, Math.max(0, value));
+  const lvl = v == null ? '' : v >= crit ? 'bad' : v >= warn ? 'warn' : 'ok';
+  return h(href ? 'a' : 'div', { class: 'gauge ' + lvl, href, title },
+    s('svg', { viewBox: '0 0 120 104', role: 'img', 'aria-label': `${label}: ${v == null ? 'chưa có số liệu' : Math.round(v) + '%'}` },
+      s('path', { class: 'zone ok', d: arc(56, 0, warn) }), s('path', { class: 'zone warn', d: arc(56, warn, crit) }), s('path', { class: 'zone bad', d: arc(56, crit, 100) }),
+      s('path', { class: 'track', d: arc(46, 0, 100) }),
+      v > 0 ? s('path', { class: 'val', d: arc(46, 0, Math.max(v, 1)) }) : null,
+      s('text', { x: C, y: 67, 'text-anchor': 'middle' }, text || pct(value))),
+    h('div', { class: 'g-label' }, label), sub ? h('div', { class: 'muted small' }, sub) : null);
+}
+
+const natSession = v => {
+  const se = (v.sections.session || [])[0];
+  if (!se || !+se.max) return null;
+  const cur = +(se.current || se.used || 0);
+  return { cur, max: +se.max, peak: +se.peak || 0, pct: cur * 100 / +se.max };
+};
+const wanState = w => !w.configured ? (w.running ? 'up' : w.running === false ? 'down' : 'unknown') : w.link.status === 'down' ? 'down' : w.inet.status === 'unknown' ? (w.link.status || 'unknown') : w.inet.status;
+
+// everything on this router that needs attention, most serious first
+function routerIssues(v) {
+  const out = [], add = (lvl, tab, text) => out.push({ lvl, tab, text });
+  if (v.status === 'down') add('down', 'events', `Router mất kết nối${v.since ? ' từ ' + fmtTime(v.since) : ''}. Số liệu bên dưới là lần cuối nhận được.`);
+  for (const w of v.wans) {
+    if (!w.configured) continue;
+    const n = w.label ? `${w.label} (${w.iface})` : w.iface;
+    if (w.link.status === 'down') add('down', 'wan', `${n} mất link${w.link.since ? ' đã ' + since(w.link.since) : ''}`);
+    else if (w.inet.status === 'down') add('down', 'wan', `${n} mất Internet${w.inet.since ? ' đã ' + since(w.inet.since) : ''}`);
+  }
+  v.downList.forEach(x => add('down', 'devices', x.replace(/ từ (\S+)$/, ' mất kết nối từ $1')));
+  if (v.cpu >= 90) add('warn', null, `CPU đang ở ${pct(v.cpu)}`);
+  if (v.mem >= 90) add('warn', null, `RAM đang ở ${pct(v.mem)}`);
+  const se = natSession(v);
+  if (se && se.pct >= 85) add('warn', 'wan', `Session NAT đã dùng ${pct(se.pct)}`);
+  for (const l of v.lans || []) if (l.enabled && l.dhcp && l.poolSize && l.leases / l.poolSize >= .9) add('warn', 'vlan', `${l.name} sắp hết IP: DHCP đã cấp ${l.leases}/${l.poolSize}`);
+  if (v.blocking && v.blocking.autoPaused) add('warn', 'clients', 'Tự động chặn client đang tạm dừng');
+  return out;
+}
+
+const RANGES = [[1, '1 giờ'], [6, '6 giờ'], [24, '24 giờ'], [168, '7 ngày'], [720, '30 ngày']];
+
 function tabOverview(id) {
-  let tiles, trafficBox, cpuBox, ifSel, lastHist = 0, view;
+  let issues, sys, ports, wanGrid, devs, nets, evBox, ifSel, view, lastHist = 0, lastEv = 0, histSeq = 0, histKey = '';
+  const group = [];
+  const traffic = timeChart({ fmt: fmtBps, height: 300, mirror: ['▲ Vào (tải xuống)', '▼ Ra (tải lên)'], group, label: 'Biểu đồ lưu lượng', empty: 'Chưa có lịch sử lưu lượng (dữ liệu được ghi mỗi phút).' });
+  const load = timeChart({ fmt: v => (Math.round(v * 10) / 10).toLocaleString('vi') + '%', height: 220, max: 100, group, label: 'Biểu đồ CPU và RAM', empty: 'Chưa có lịch sử CPU và RAM.' });
+  const wanIfs = () => {
+    const have = new Set(view.ifaces.filter(i => !i.disabled).map(i => i.name)), all = view.wans.filter(w => have.has(w.iface)), conf = all.filter(w => w.configured);
+    return conf.length ? conf : all;
+  };
+
+  // each WAN keeps its colour in the cards and the chart, whatever is selected
+  const colorOf = iface => (Math.max(0, wanIfs().findIndex(w => w.iface === iface)) % 4) + 1;
+
   const loadHist = async () => {
     lastHist = Date.now();
-    const iface = ui.hist.iface;
-    const d = await api('GET', `/api/routers/${id}/history?hours=${ui.hist.hours}&iface=${encodeURIComponent(iface)}`).catch(e => { toast(e.message, 'bad'); return null; });
-    if (!d) return;
-    const pts = d.points;
-    fill(trafficBox, pts.length && iface ? lineChart([
-      { cls: 'rx', name: 'Tải xuống (rx)', pts: pts.map(p => [p.t, p.rx]), area: true },
-      { cls: 'tx', name: 'Tải lên (tx)', pts: pts.map(p => [p.t, p.tx]), area: true }], { fmt: fmtBps, gap: d.bucket * 3 }) :
-      h('div', { class: 'empty' }, iface ? 'Chưa có lịch sử (dữ liệu được ghi mỗi phút).' : 'Chọn một interface.'));
-    fill(cpuBox, pts.length ? lineChart([
-      { cls: 'cpu', name: 'CPU', pts: pts.map(p => [p.t, p.cpu]) },
-      { cls: 'mem', name: 'RAM', pts: pts.map(p => [p.t, p.mem]) }], { fmt: v => Math.round(v) + '%', max: 100, gap: d.bucket * 3, height: 160 }) :
-      h('div', { class: 'empty' }, 'Chưa có lịch sử.'));
+    const seq = ++histSeq, one = ui.hist.iface, hours = ui.hist.hours;
+    const list = one ? [{ iface: one }] : wanIfs();
+    const q = list.map(w => '&iface=' + encodeURIComponent(w.iface)).join('');
+    let d;
+    try { d = await api('GET', `/api/routers/${id}/history?hours=${hours}${q}`); } catch (e) { if (e.status !== 401) toast(e.message, 'bad'); return; }
+    if (seq !== histSeq) return; // a newer request (other range or interface) is on its way
+    const now = Date.now(), key = hours + '|' + q;
+    const base = { from: now - hours * 3600000, to: now, gap: d.bucket * 3, times: d.points.map(p => p.t), keepZoom: key === histKey };
+    histKey = key;
+    traffic.set({ ...base, series: list.flatMap(w => {
+      const x = (d.ifaces || {})[w.iface] || { rx: [], tx: [] }, n = one ? '' : (w.label || w.iface) + ' · ', c = colorOf(w.iface);
+      return [{ name: n + 'vào', c, vals: x.rx }, { name: n + 'ra', c, vals: x.tx, neg: true }];
+    }) });
+    load.set({ ...base, series: [{ name: 'CPU', c: 5, vals: d.points.map(p => p.cpu) }, { name: 'RAM', c: 3, vals: d.points.map(p => p.mem) }] });
   };
-  const rangeBtns = [[1, '1 giờ'], [6, '6 giờ'], [24, '24 giờ'], [168, '7 ngày'], [720, '30 ngày']];
+  const loadEvents = async () => {
+    lastEv = Date.now();
+    try { fill(evBox, eventList((await api('GET', `/api/events?router=${id}&limit=8`)) || [])); } catch { /* shown again on the next round */ }
+  };
+
+  const drawSys = v => {
+    const r = v.resource || {}, se = natSession(v);
+    const health = (v.sections.health || []).filter(x => /temperature|voltage/.test(x.name)).slice(0, 3);
+    const kv = (k, val) => val ? [h('dt', null, k), h('dd', null, val)] : null;
+    fill(sys,
+      h('div', { class: 'gauges' }, gauge('CPU', v.cpu), gauge('RAM', v.mem),
+        se ? gauge('Session NAT', se.pct, { crit: 85, warn: 70, sub: `${se.cur.toLocaleString('vi')} / ${se.max.toLocaleString('vi')}`, title: se.peak ? 'Cao nhất: ' + se.peak.toLocaleString('vi') : null }) : null),
+      h('dl', { class: 'kv' },
+        kv('Model', r['board-name']), kv('Firmware', r.version && 'DrayOS ' + r.version), kv('Ngày build', r.build),
+        kv('Chạy liên tục', r.uptime && fmtDur(rosSec(r.uptime))),
+        health.map(x => kv(x.name === 'temperature' ? 'Nhiệt độ' : x.name === 'voltage' ? 'Điện áp' : x.name, x.value + (x.type === 'C' ? ' °C' : x.type === 'V' ? ' V' : '')))));
+  };
+
+  const drawPorts = v => {
+    const wans = new Map(v.wans.map(w => [w.iface, w]));
+    const list = v.ifaces.filter(i => ['wan', 'dsl', 'ether', 'wlan'].includes(i.type) && !(i.type === 'wan' && i.disabled));
+    const tile = i => {
+      const w = wans.get(i.name), name = i.name.replace(/^LAN_PORT/, 'P');
+      // an unplugged LAN port is normal; only a watched WAN without link is a fault
+      const st = i.disabled ? 'off' : i.running ? 'up' : w && w.configured ? 'down' : 'idle';
+      const busyBps = (i.rxBps || 0) + (i.txBps || 0);
+      return h('a', { class: `port ${st} ${i.type === 'wan' || i.type === 'dsl' ? 'wan' : ''}`, href: `#/r/${id}/ports`,
+        title: `${i.name}${i.comment ? ' – ' + i.comment : ''}\n${i.disabled ? 'Đã tắt' : i.running ? 'Có link' : 'Không có link'}\nVào ${fmtBps(i.rxBps)} · Ra ${fmtBps(i.txBps)}` },
+        s('svg', { viewBox: '0 0 40 32', 'aria-hidden': 'true' }, s('path', { class: 'jack', d: 'M4,4H36V28H27V24H13V28H4Z' }), s('path', { class: 'pins', d: 'M11,4V10M15,4V10M19,4V10M23,4V10M27,4V10' })),
+        h('b', null, name), h('span', { class: 'small' }, i.disabled ? 'tắt' : i.running ? (busyBps >= 1000 ? fmtBps(busyBps).replace(/bps$/, 'b/s') : 'có link') : 'trống'));
+    };
+    fill(ports, list.length ? h('div', { class: 'ports' }, list.map(tile)) : h('div', { class: 'empty' }, 'Chưa đọc được danh sách cổng (cần SNMP).'));
+  };
+
+  const drawWans = v => {
+    const det = new Map((v.sections.wan_status || []).map(x => [x.name, x])), ses = new Map((v.sections.session || []).map(x => [x.name, +x.current]));
+    const list = v.wans.some(w => w.configured) ? v.wans.filter(w => w.configured) : v.wans;
+    const top = Math.max(1, ...list.map(w => Math.max(w.rxBps || 0, w.txBps || 0)));
+    const rate = (sym, t, val) => { const bar = h('i'); bar.style.width = Math.max(0, (val || 0) * 100 / top) + '%';
+      return h('div', { class: 'rate' }, h('div', { class: 'small muted' }, h('i', { class: 'arrow' }, sym), ' ', t), h('div', { class: 'num' }, fmtBps(val)), h('div', { class: 'bar' }, bar)); };
+    fill(wanGrid, list.length ? list.map(w => {
+      const x = det.get(w.iface) || {}, st = wanState(w), n = ses.get(w.iface);
+      const text = st === 'up' ? (w.configured && w.inet.status === 'up' ? 'Internet thông' : 'Có link') : st === 'down' ? (w.configured && w.link.status !== 'down' ? 'Mất Internet' : 'Mất link') : 'Chưa rõ';
+      const kv = (k, val, cls) => val ? h('div', null, h('span', { class: 'muted' }, k), h('span', { class: cls }, val)) : null;
+      return h('a', { class: `panel wan-card ${st} c${colorOf(w.iface)}`, href: `#/r/${id}/wan` },
+        h('div', { class: 'rc-head' }, h('span', { class: 'dot ' + st }), h('b', { class: 'grow' }, w.label || w.iface, w.label ? h('span', { class: 'muted small' }, ' ' + w.iface) : null), badge(st, text)),
+        h('div', { class: 'rates' }, rate('▼', 'Tải xuống', w.rxBps), rate('▲', 'Tải lên', w.txBps)),
+        h('div', { class: 'wan-kv' }, kv('Ping', w.inet.rtt > 0 ? w.inet.rtt.toFixed(1) + ' ms' : null), kv('IP', w.publicIp || x.address, 'mono'), kv('Kiểu', x.mode),
+          kv('Session', n >= 0 ? n.toLocaleString('vi') : null), kv('Đã nối', +x.uptime ? fmtDur(+x.uptime) : null)));
+    }) : h('div', { class: 'panel empty' }, 'Chưa phát hiện đường WAN nào.'));
+  };
+
+  const drawDevs = v => {
+    const list = v.monitors.filter(m => m.kind !== 'virtual' && m.enabled), rank = m => m.state?.status === 'down' ? 0 : m.state?.status === 'up' ? 2 : 1;
+    const up = list.filter(m => m.state?.status === 'up').length;
+    fill(devs, h('div', { class: 'panel-h' }, h('h2', null, 'Thiết bị theo dõi'), list.length ? badge(up === list.length ? 'up' : list.some(m => !rank(m)) ? 'down' : 'waiting', `${up}/${list.length} hoạt động`) : null, h('div', { class: 'grow' }), h('a', { href: `#/r/${id}/devices` }, 'Chi tiết')),
+      list.length ? h('div', { class: 'panel-b dev-grid' }, [...list].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, 'vi', { numeric: true })).slice(0, 24).map(m => {
+        const st = m.state?.status || 'unknown';
+        return h('div', { class: 'dev ' + st, title: `${m.name} – ${m.ip}\n${ST_TEXT[st] || ''}${m.avail24 != null ? `\nSẵn sàng 24h: ${m.avail24.toFixed(1)}%` : ''}` }, h('span', { class: 'dot ' + st }), h('span', { class: 'dev-n' }, m.name),
+          h('span', { class: 'muted small nowrap' }, st === 'down' ? since(m.state.since) : m.state?.rtt > 0 ? m.state.rtt.toFixed(0) + ' ms' : ''));
+      })) : h('div', { class: 'empty' }, 'Chưa theo dõi thiết bị nào.'),
+      list.length > 24 ? h('div', { class: 'hint panel-b' }, `và ${list.length - 24} thiết bị khác`) : null);
+  };
+
+  const drawNets = v => {
+    const lans = (v.lans || []).filter(l => l.enabled), vpn = v.sections.ppp_active;
+    fill(nets, h('div', { class: 'panel-h' }, h('h2', null, 'Mạng nội bộ & VPN')),
+      h('div', { class: 'counts' },
+        h('a', { href: `#/r/${id}/clients` }, h('b', null, v.clientsTotal ? v.clientsOnline : '–'), h('span', null, v.clientsTotal ? `client hoạt động / ${v.clientsTotal}` : 'client')),
+        h('a', { href: `#/r/${id}/ppp` }, h('b', null, vpn ? vpn.length : '–'), h('span', null, 'VPN đang kết nối')),
+        v.blocking ? h('a', { href: `#/r/${id}/clients` }, h('b', null, (v.blocking.devices || []).length + (v.blocking.ips || []).filter(b => !b.mac).length), h('span', null, 'client bị chặn')) : null),
+      lans.length ? h('div', { class: 'tw' }, h('table', null, h('thead', null, h('tr', null, ['Subnet', 'Client', 'DHCP đã cấp'].map(x => h('th', null, x)))), h('tbody', null, lans.map(l => h('tr', null,
+        h('td', null, h('a', { href: `#/r/${id}/vlan` }, h('b', null, l.name)), h('div', { class: 'mono small muted' }, l.network)), h('td', { class: 'nowrap' }, `${l.online}/${l.clients}`), h('td', null, l.dhcp ? poolBar(l.leases, l.poolSize) : h('span', { class: 'muted small' }, 'DHCP tắt'))))))) : null);
+  };
+
   return {
     mount(el) {
-      tiles = h('div', { class: 'grid tiles' });
-      trafficBox = h('div', { class: 'panel-b' }); cpuBox = h('div', { class: 'panel-b' });
-      ifSel = h('select', { class: 'search', onchange: e => { ui.hist.iface = e.target.value; loadHist(); } });
-      const seg = h('div', { class: 'seg' }, rangeBtns.map(([v, t]) => h('button', { type: 'button', class: ui.hist.hours === v ? 'on' : null, onclick: e => {
-        ui.hist.hours = v; [...seg.children].forEach(b => b.classList.remove('on')); e.target.classList.add('on'); loadHist();
+      issues = h('div'); sys = h('div', { class: 'panel-b sys' }); ports = h('div', { class: 'panel-b' }); wanGrid = h('div', { class: 'grid wans' });
+      devs = h('div', { class: 'panel' }); nets = h('div', { class: 'panel' }); evBox = h('div');
+      ifSel = h('select', { class: 'inline', 'aria-label': 'Interface của biểu đồ', onchange: e => { ui.hist.iface = e.target.value; loadHist(); } });
+      const seg = h('div', { class: 'seg' }, RANGES.map(([n, t]) => h('button', { type: 'button', class: ui.hist.hours === n ? 'on' : null, onclick: e => {
+        ui.hist.hours = n; [...seg.children].forEach(b => b.classList.remove('on')); e.target.classList.add('on'); loadHist();
       } }, t)));
-      el.append(h('div', { class: 'stack' }, tiles,
-        h('div', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, 'Lưu lượng'), ifSel, h('div', { class: 'legend' }, h('span', null, h('i', { class: 'rx' }), 'rx (vào)'), h('span', null, h('i', { class: 'tx' }), 'tx (ra)')), h('div', { class: 'grow' }), seg), trafficBox),
-        h('div', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, 'CPU & RAM'), h('div', { class: 'legend' }, h('span', null, h('i', { class: 'cpu' }), 'CPU'), h('span', null, h('i', { class: 'mem' }), 'RAM'))), cpuBox)));
+      const head = (t, ...more) => h('div', { class: 'panel-h' }, h('h2', null, t), more);
+      el.append(h('div', { class: 'stack' }, issues,
+        h('div', { class: 'grid ov-top' }, h('div', { class: 'panel' }, head('Tình trạng router'), sys), h('div', { class: 'panel' }, head('Cổng', h('div', { class: 'grow' }), h('a', { href: `#/r/${id}/ports` }, 'Chi tiết')), ports)),
+        wanGrid,
+        h('div', { class: 'panel' }, head('Lưu lượng', ifSel, h('div', { class: 'grow' }), seg), h('div', { class: 'panel-b' }, traffic.el)),
+        h('div', { class: 'panel' }, head('CPU & RAM'), h('div', { class: 'panel-b' }, load.el)),
+        h('div', { class: 'grid two' }, devs, nets),
+        h('div', { class: 'panel' }, head('Sự kiện gần đây', h('div', { class: 'grow' }), h('a', { href: `#/r/${id}/events` }, 'Xem tất cả')), evBox)));
     },
     update(v) {
       view = v;
-      const r = v.resource || {};
-      const tile = (k, val, sm) => h('div', { class: 'tile' }, h('div', { class: 'k' }, k), h('div', { class: 'v' + (sm ? ' sm' : '') }, val));
-      const health = (v.sections.health || []).filter(x => /temperature|voltage/.test(x.name)).slice(0, 3);
-      const vpn = (v.sections.ppp_active || []).length;
-      fill(tiles, 
-        tile('CPU', pct(v.cpu)),
-        tile('RAM', pct(v.mem)),
-        tile('Thời gian chạy', fmtDur(rosSec(r.uptime)), true),
-        tile('Firmware DrayOS', r.version || '–', true),
-        tile('Model', r['board-name'] || '–', true),
-        tile('Ngày build firmware', r.build || '–', true),
-        tile('VPN đang kết nối', v.sections.ppp_active ? String(vpn) : '–', true),
-        (() => { const se = (v.sections.session || [])[0]; if (!se || !+se.max) return null;
-          const cur = +(se.current || se.used || 0), pc = Math.round(cur * 100 / +se.max);
-          return tile('Session NAT', h('span', { class: pc >= 85 ? 'bad-text' : null }, `${cur.toLocaleString('vi')} / ${(+se.max).toLocaleString('vi')} (${pc}%)`), true); })(),
-        health.map(x => tile(x.name, x.value + (x.type === 'C' ? ' °C' : x.type === 'V' ? ' V' : ''), true)),
-        tile('Thiết bị theo dõi', v.monitorsTotal ? `${v.monitorsTotal - v.monitorsDown}/${v.monitorsTotal} hoạt động` : 'chưa có', true));
-      const names = v.ifaces.filter(i => !i.disabled).map(i => i.name);
-      if (!ui.hist.iface || !names.includes(ui.hist.iface)) {
-        const wan = v.wans.find(w => names.includes(w.iface));
-        ui.hist.iface = wan ? wan.iface : names[0] || '';
-      }
-      const cur = [...ifSel.options].map(o => o.value).join('|');
-      if (cur !== names.join('|')) {
-        fill(ifSel, names.map(n => h('option', { value: n, selected: n === ui.hist.iface }, n)));
-      }
+      const iss = routerIssues(v);
+      fill(issues, v.status === 'waiting' ? h('div', { class: 'status-line warn' }, h('b', null, 'Đang chờ dữ liệu đầu tiên từ router…')) :
+        v.status === 'disabled' ? h('div', { class: 'status-line' }, h('b', null, 'Router đang tạm dừng giám sát.')) :
+        iss.length ? h('div', { class: 'status-line ' + (iss.some(x => x.lvl === 'down') ? 'down' : 'warn') }, h('b', null, `⚠ ${iss.length} vấn đề cần xem`),
+          h('ul', null, iss.slice(0, 8).map(x => h('li', null, x.tab ? h('a', { href: `#/r/${id}/${x.tab}` }, x.text) : x.text)), iss.length > 8 ? h('li', null, `và ${iss.length - 8} vấn đề khác`) : null)) :
+        h('div', { class: 'status-line up' }, h('b', null, '✓ Mọi thứ đang hoạt động bình thường')));
+      drawSys(v); drawPorts(v); drawWans(v); drawDevs(v); drawNets(v);
+      const names = v.ifaces.filter(i => !i.disabled).map(i => i.name), wans = wanIfs();
+      if (ui.hist.iface && !names.includes(ui.hist.iface)) ui.hist.iface = '';
+      if (!ui.hist.iface && !wans.length) ui.hist.iface = names[0] || '';
+      const opts = [...(wans.length ? [['', wans.length > 1 ? 'Tất cả WAN' : 'WAN']] : []), ...names.map(n => { const w = v.wans.find(x => x.iface === n); return [n, w && w.label ? `${n} (${w.label})` : n]; })];
+      const key = JSON.stringify(opts);
+      if (ifSel.dataset.key !== key) { ifSel.dataset.key = key; fill(ifSel, opts.map(([k, t]) => h('option', { value: k }, t))); }
       ifSel.value = ui.hist.iface;
       if (Date.now() - lastHist > 60000) loadHist();
+      if (Date.now() - lastEv > 15000) loadEvents();
     },
   };
 }
@@ -922,6 +1066,15 @@ function tabClients(id) {
   };
 }
 
+// used/size of a DHCP pool as a bar
+function poolBar(used, size) {
+  if (!size) return h('span', { class: 'muted small' }, used ? used + ' lease' : '–');
+  const pct = Math.min(100, Math.round(used * 100 / size));
+  const fillEl = h('i', { class: pct >= 90 ? 'bad' : pct >= 75 ? 'warn' : '' });
+  fillEl.style.width = pct + '%'; // CSSOM, allowed by the page's CSP (inline style attributes are not)
+  return h('div', { class: 'usage', title: `${used}/${size} địa chỉ` }, h('div', { class: 'bar' }, fillEl), h('span', { class: 'small' }, `${used}/${size}`));
+}
+
 // --- VLAN tab: profiles from "vlan status", subnets from "show lan"
 function vlanClients(v, sel) {
   if (!sel) return [];
@@ -957,13 +1110,6 @@ function tabVlan(id) {
     cp.draw(cols, rows, { empty: 'Không có client nào trong ' + title + '.', rowClass: c => c.online ? null : 'off' });
   };
   const portChip = pv => h('span', { class: 'chip ' + (pv.running == null ? '' : pv.running ? 'ok' : 'bad'), title: pv.label + (pv.running == null ? '' : pv.running ? ': có link' : ': mất link') }, pv.name.toUpperCase());
-  const usage = (used, size) => {
-    if (!size) return h('span', { class: 'muted small' }, used ? used + ' lease' : '–');
-    const pct = Math.min(100, Math.round(used * 100 / size));
-    const fillEl = h('i', { class: pct >= 90 ? 'bad' : pct >= 75 ? 'warn' : '' });
-    fillEl.style.width = pct + '%'; // CSSOM, allowed by the page's CSP (inline style attributes are not)
-    return h('div', { class: 'usage', title: `${used}/${size} địa chỉ` }, h('div', { class: 'bar' }, fillEl), h('span', { class: 'small' }, `${used}/${size}`));
-  };
   return {
     mount(el) {
       a = tablePanel('VLAN', 'vlan-' + id); l = tablePanel('Mạng LAN (subnet)', 'lan-' + id); note = h('p', { class: 'hint' });
@@ -983,7 +1129,7 @@ function tabVlan(id) {
         { t: 'Cổng thành viên', v: x => x.ports.length, r: x => x.ports.length ? h('div', { class: 'row wrap' }, x.ports.map(portChip)) : h('span', { class: 'muted small' }, 'không có') },
         { t: 'Cổng có link', num: true, v: x => x.portsUp, r: x => { const lan = x.ports.filter(p => p.running != null); return lan.length ? `${x.portsUp}/${lan.length}` : '–'; } },
         { t: 'Client hoạt động', num: true, v: x => x.online, r: x => x.clients ? `${x.online}/${x.clients}` : '0' },
-        { t: 'DHCP đã cấp', v: x => x.poolSize ? x.leases / x.poolSize : -1, r: x => usage(x.leases, x.poolSize) },
+        { t: 'DHCP đã cấp', v: x => x.poolSize ? x.leases / x.poolSize : -1, r: x => poolBar(x.leases, x.poolSize) },
       ], vl, { empty: v.sections.vlan ? 'Router chưa cấu hình VLAN.' : 'Cần bật Telnet/SSH để đọc VLAN (lệnh “vlan status”).', rowClass: x => x.enabled ? null : 'off',
         onRow: x => pick({ kind: 'vlan', id: x.id }), selected: x => cur && cur.kind === 'vlan' && cur.id === x.id });
       l.draw([
@@ -992,7 +1138,7 @@ function tabVlan(id) {
         { t: 'Gateway', v: x => x.gateway, r: x => h('span', { class: 'mono' }, x.gateway || '–') },
         { t: 'VLAN', v: x => x.vlans.join(','), r: x => x.vlans.length ? x.vlans.map(n => 'VLAN ' + n).join(', ') : '–' },
         { t: 'Client hoạt động', num: true, v: x => x.online, r: x => x.clients ? `${x.online}/${x.clients}` : '0' },
-        { t: 'DHCP', v: x => x.poolSize ? x.leases / x.poolSize : -1, r: x => x.dhcp ? usage(x.leases, x.poolSize) : h('span', { class: 'muted small' }, 'tắt') },
+        { t: 'DHCP', v: x => x.poolSize ? x.leases / x.poolSize : -1, r: x => x.dhcp ? poolBar(x.leases, x.poolSize) : h('span', { class: 'muted small' }, 'tắt') },
       ], lans, { empty: 'Chưa đọc được danh sách LAN (lệnh “show lan”).', rowClass: x => x.enabled ? null : 'off',
         onRow: x => pick({ kind: 'lan', name: x.name }), selected: x => cur && cur.kind === 'lan' && cur.name === x.name });
       draw();
@@ -1079,7 +1225,7 @@ function tabSyslog(id) {
   const renderDiag = () => {
     if (!status) return fill(diag, null);
     if (!status.enabled) return fill(diag, h('div', { class: 'box bad' }, 'Bộ nhận syslog của DrayPulse đang tắt (chạy với -syslog :514,:5514 để bật).'));
-    const st = status.status, ports = st.listening.map(a => a.replace(/^.*:/, '')).join(', ');
+    const st = status.status, portList = st.listening.map(a => a.replace(/^.*:/, '')), ports = portList.join(', ');
     const got = st.received > 0;
     const parts = [h('div', null, got ? badge('up', 'Đang nhận') : badge('waiting', 'Chưa nhận được'), ' ',
       got ? `${st.received} dòng kể từ khi DrayPulse khởi động, lần cuối ${ago(st.lastAt)} từ ${st.lastFrom}.` : 'DrayPulse chưa nhận được syslog nào của router này kể từ khi khởi động.')];
@@ -1093,8 +1239,8 @@ function tabSyslog(id) {
         h('td', { class: 'mono' }, u.ip), h('td', null, u.host || '–'), h('td', { class: 'num' }, u.count + ' gói'), h('td', { class: 'small' }, ago(u.lastAt)),
         h('td', { class: 'mono small' }, u.sample), h('td', null, h('button', { class: 'sm primary', onclick: e => assign(u.ip, e.target) }, 'Gán')))))))));
     if (!got) parts.push(h('div', { class: 'small' }, h('b', null, 'Kiểm tra: '), h('ol', null,
-      h('li', null, 'Trên router: System Maintenance → SysLog / Mail Alert → bật Syslog Save to Syslog Server, Server IP = IP máy DrayPulse, Destination Port = ', h('b', null, ports.includes('514') ? '514 (mặc định)' : ports), '; chọn loại log (Firewall, VPN, User Access, Call, WAN, Router/DSL) rồi bấm OK.'),
-      h('li', null, 'Nếu máy DrayPulse bật tường lửa: ', h('code', null, `sudo ufw allow proto udp from <IP-router> to any port ${ports || '514'}`)),
+      h('li', null, 'Trên router: System Maintenance → SysLog / Mail Alert → bật Syslog Save to Syslog Server, Server IP = IP máy DrayPulse, Destination Port = ', h('b', null, portList.includes('514') ? '514 (mặc định)' : ports || '514'), '; chọn loại log (Firewall, VPN, User Access, Call, WAN, Router/DSL) rồi bấm OK.'),
+      h('li', null, 'Nếu máy DrayPulse bật tường lửa: ', h('code', null, `sudo ufw allow proto udp from <IP-router> to any port ${portList.join(',') || '514'}`)),
       h('li', null, 'Router ở chi nhánh khác gửi qua VPN/Internet sẽ dùng IP khác – địa chỉ đó sẽ hiện trong danh sách “chưa gán” ở trên để bạn bấm “Gán”.'))));
     fill(diag, h('div', { class: 'box stack' }, parts));
   };
@@ -1372,70 +1518,172 @@ function tabEvents(id) {
 }
 
 // ---------- chart ----------
-function lineChart(series, o = {}) {
-  const W = 900, H = o.height || 200, L = 70, R = 12, T = 10, B = 24;
-  const all = series.flatMap(x => x.pts.filter(p => p[1] != null));
-  if (!all.length) return h('div', { class: 'empty' }, 'Chưa có dữ liệu');
-  const t0 = Math.min(...series.flatMap(x => x.pts.map(p => p[0]))), t1 = Math.max(...series.flatMap(x => x.pts.map(p => p[0])));
-  let vmax = o.max || Math.max(...all.map(p => p[1]));
-  if (!vmax || vmax <= 0) vmax = 1;
-  vmax *= o.max ? 1 : 1.1;
-  const X = t => L + (t1 === t0 ? 0.5 : (t - t0) / (t1 - t0)) * (W - L - R);
-  const Y = v => T + (1 - v / vmax) * (H - T - B);
-  const svg = s('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'img' });
-  for (let i = 0; i <= 4; i++) {
-    const v = vmax * i / 4, y = Y(v);
-    svg.append(s('line', { class: 'grid-l', x1: L, x2: W - R, y1: y, y2: y }), s('text', { x: L - 6, y: y + 4, 'text-anchor': 'end' }, o.fmt ? o.fmt(v) : v.toFixed(0)));
-  }
-  const span = t1 - t0;
-  for (let i = 0; i <= 5; i++) {
-    const t = t0 + span * i / 5, d = new Date(t);
-    const lbl = span > 2 * 86400000 ? d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString('vi-VN', { hour: '2-digit' }) + 'h' : d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
-    svg.append(s('text', { x: X(t), y: H - 6, 'text-anchor': i === 0 ? 'start' : i === 5 ? 'end' : 'middle' }, lbl));
-  }
-  for (const se of series) {
-    // break the line on missing values or gaps longer than o.gap
-    let seg = [];
-    const flush = () => {
-      if (seg.length > 1) {
-        const d = seg.map((p, i) => (i ? 'L' : 'M') + X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1)).join('');
-        if (se.area) svg.append(s('path', { class: 'ar ' + se.cls, d: d + `L${X(seg.at(-1)[0]).toFixed(1)},${Y(0)}L${X(seg[0][0]).toFixed(1)},${Y(0)}Z` }));
-        svg.append(s('path', { class: 'ln ' + se.cls, d }));
-      } else if (seg.length === 1) svg.append(s('circle', { class: se.cls, cx: X(seg[0][0]), cy: Y(seg[0][1]), r: 2 }));
-      seg = [];
-    };
-    let prev = null;
-    for (const p of se.pts) {
-      if (p[1] == null || (prev && o.gap && p[0] - prev[0] > o.gap)) flush();
-      if (p[1] != null) seg.push(p);
-      prev = p;
+// Time series panel in the style of Grafana: thin lines over a light fill, a
+// full grid, a crosshair shared by the charts in o.group, a tooltip with every
+// series, drag to zoom, and a legend with last/mean/max that isolates a series.
+// o: fmt, height, max (fixed top), mirror [in, out] (series with neg go below 0)
+function timeChart(o) {
+  const plot = h('div', { class: 'tc-plot', tabindex: '0', role: 'group', 'aria-label': (o.label || 'Biểu đồ') + '. Dùng phím mũi tên trái, phải để xem từng thời điểm.' });
+  const tip = h('div', { class: 'tc-tip hidden' }), legend = h('div', { class: 'tw' });
+  const zoomBtn = h('button', { type: 'button', class: 'sm tc-reset hidden', onclick: () => o.group.forEach(c => c.zoom(null)) }, '⤢ Bỏ phóng to');
+  const el = h('div', { class: 'tc' }, h('div', { class: 'tc-box' }, plot, tip, zoomBtn), legend);
+  const hidden = new Set();
+  let data = null, zoom = null, geo = null, hoverT = null;
+  const L = 74, R = 10, T = 12, B = 24, H = o.height || 240, MIN = 60000, DAY = 86400000;
+  const axis = v => o.fmt(Math.abs(v)).replace(/[.,]0+(?=\D|$)/, '');
+  const niceStep = raw => { const p = 10 ** Math.floor(Math.log10(raw)), m = raw / p; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p; };
+  const shown = () => data.series.filter(x => !hidden.has(x.name));
+
+  const draw = () => {
+    if (!data) return;
+    const W = Math.round(plot.clientWidth);
+    if (!W) return;
+    geo = null;
+    zoomBtn.classList.toggle('hidden', !zoom);
+    const [t0, t1] = zoom || [data.from, data.to], times = data.times;
+    const idx = []; // samples inside the visible range
+    times.forEach((t, i) => { if (t >= t0 - data.gap / 3 && t <= t1) idx.push(i); });
+    const has = data.series.some(x => idx.some(i => x.vals[i] != null));
+    drawLegend(idx);
+    if (!has) { fill(plot, h('div', { class: 'empty' }, zoom ? 'Không có dữ liệu trong khoảng này.' : o.empty)); hideHover(); return; }
+    let hi = 0, lo = 0;
+    for (const x of shown()) for (const i of idx) { const v = x.vals[i]; if (v != null) { if (x.neg) lo = Math.max(lo, v); else hi = Math.max(hi, v); } }
+    if (o.max) hi = o.max;
+    if (!hi && !lo) hi = 1;
+    const step = o.max ? o.max / 4 : niceStep((hi + lo) / 6), top = Math.ceil(hi / step - 1e-9) * step, bot = Math.ceil(lo / step - 1e-9) * step;
+    const X = t => L + (t - t0) / (t1 - t0) * (W - L - R), Y = v => T + (top - v) / (top + bot) * (H - T - B);
+    const svg = s('svg', { class: 'chart', width: W, height: H, viewBox: `0 0 ${W} ${H}`, 'aria-hidden': 'true' });
+    for (let k = Math.round(-bot / step); k <= Math.round(top / step); k++) {
+      const y = Y(k * step);
+      svg.append(s('line', { class: k ? 'grid-l' : 'zero', x1: L, x2: W - R, y1: y, y2: y }), s('text', { x: L - 8, y: y + 4, 'text-anchor': 'end' }, axis(k * step)));
     }
-    flush();
-  }
-  // hover readout
-  const cur = s('line', { class: 'cur hidden', y1: T, y2: H - B });
-  const tipText = s('text', { x: 8, y: 16 });
-  const tipBox = s('rect', { rx: 5, width: 10, height: 10 });
-  const tip = s('g', { class: 'tip hidden' }, tipBox, tipText);
-  const hit = s('rect', { x: L, y: T, width: W - L - R, height: H - T - B, fill: 'transparent' });
-  svg.append(cur, tip, hit);
-  const times = series[0].pts.map(p => p[0]);
-  hit.addEventListener('pointermove', e => {
-    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
-    const t = t0 + (p.x - L) / (W - L - R) * (t1 - t0);
-    let i = 0, best = Infinity;
-    times.forEach((x, j) => { const d = Math.abs(x - t); if (d < best) { best = d; i = j; } });
-    const x = X(times[i]);
-    cur.setAttribute('x1', x); cur.setAttribute('x2', x); cur.classList.remove('hidden');
-    fill(tipText, s('tspan', { x: 8, dy: 0 }, new Date(times[i]).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })),
-      series.map(se => s('tspan', { x: 8, dy: 16 }, `${se.name}: ${se.pts[i] && se.pts[i][1] != null ? (o.fmt ? o.fmt(se.pts[i][1]) : se.pts[i][1]) : '–'}`)));
-    const bw = 170, bh = 22 + series.length * 16;
-    tipBox.setAttribute('width', bw); tipBox.setAttribute('height', bh);
-    const tx = x + bw + 12 > W ? x - bw - 8 : x + 8;
-    tip.setAttribute('transform', `translate(${tx},${T + 4})`); tip.classList.remove('hidden');
+    // round local times: every 1, 2, 5, 10… minutes up to whole days
+    const minPx = 46, per = (t1 - t0) / (W - L - R) * minPx;
+    const tick = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 7200, 14400].map(m => m * MIN).find(m => m >= per) || 30 * DAY;
+    const off = new Date(t0).getTimezoneOffset() * MIN;
+    for (let t = Math.ceil((t0 - off) / tick) * tick + off; t <= t1; t += tick) {
+      const d = new Date(t), x = X(t), mid = d.getHours() === 0 && d.getMinutes() === 0;
+      svg.append(s('line', { class: 'grid-l', x1: x, x2: x, y1: T, y2: H - B }));
+      if (x > L + 14 && x < W - R - 14) svg.append(s('text', { x, y: H - 7, 'text-anchor': 'middle', class: mid ? 'day' : null }, mid || tick >= DAY ? d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' }) : d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })));
+    }
+    if (o.mirror) svg.append(s('text', { class: 'side', x: L + 6, y: T + 12 }, o.mirror[0]), bot ? s('text', { class: 'side', x: L + 6, y: H - B - 6 }, o.mirror[1]) : '');
+    for (const x of shown()) {
+      const sign = x.neg ? -1 : 1, g = s('g', { class: 's c' + x.c });
+      let seg = [], prev = null;
+      const flush = () => { // a line stops at missing samples instead of bridging them
+        if (seg.length > 1) {
+          const d = seg.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join('');
+          g.append(s('path', { class: 'ar', d: `${d}L${seg.at(-1)[0].toFixed(1)},${Y(0).toFixed(1)}L${seg[0][0].toFixed(1)},${Y(0).toFixed(1)}Z` }), s('path', { class: 'ln', d }));
+        } else if (seg.length) g.append(s('circle', { cx: seg[0][0], cy: seg[0][1], r: 2 }));
+        seg = [];
+      };
+      for (const i of idx) {
+        const v = x.vals[i];
+        if (v == null || (prev != null && times[i] - prev > data.gap)) flush();
+        if (v != null) seg.push([X(times[i]), Y(sign * v)]);
+        prev = times[i];
+      }
+      flush();
+      svg.append(g);
+    }
+    const cross = s('g', { class: 'cross hidden' }), sel = s('rect', { class: 'sel hidden', y: T, height: H - T - B });
+    svg.append(sel, cross);
+    fill(plot, svg);
+    geo = { W, X, Y, t0, t1, idx, cross, sel, at: x => t0 + (Math.min(W - R, Math.max(L, x)) - L) / (W - L - R) * (t1 - t0) };
+    if (hoverT != null) hover(hoverT, null);
+  };
+
+  const drawLegend = idx => {
+    fill(legend, h('table', { class: 'tc-legend' }, h('thead', null, h('tr', null, ['', 'Mới nhất', 'Trung bình', 'Cao nhất'].map((t, i) => h('th', { class: i ? 'num' : null }, t)))),
+      h('tbody', null, data.series.map(x => {
+        const v = idx.map(i => x.vals[i]).filter(y => y != null), f = y => h('td', { class: 'num' }, v.length ? o.fmt(y()) : '–');
+        return h('tr', { class: hidden.has(x.name) ? 'off' : null },
+          h('td', null, h('button', { type: 'button', class: 'link', title: 'Bấm để chỉ xem đường này; giữ Ctrl để ẩn/hiện', 'aria-pressed': String(!hidden.has(x.name)), onclick: e => toggle(x.name, e.ctrlKey || e.metaKey) }, h('i', { class: 'sw c' + x.c + (x.neg ? ' neg' : '') }), x.name)),
+          f(() => v.at(-1)), f(() => v.reduce((a, b) => a + b, 0) / v.length), f(() => v.reduce((a, b) => Math.max(a, b))));
+      }))));
+  };
+  const toggle = (name, one) => {
+    const names = data.series.map(x => x.name), only = !hidden.has(name) && names.every(n => n === name || hidden.has(n));
+    if (one) hidden.has(name) ? hidden.delete(name) : hidden.add(name);
+    else { hidden.clear(); if (!only) names.forEach(n => n !== name && hidden.add(n)); }
+    if (names.every(n => hidden.has(n))) hidden.clear();
+    draw();
+  };
+
+  // y = pointer position when this chart is the one being pointed at
+  const hover = (t, y) => {
+    hoverT = t;
+    if (!geo || !geo.idx.length) return;
+    let i = geo.idx[0];
+    for (const j of geo.idx) if (Math.abs(data.times[j] - t) < Math.abs(data.times[i] - t)) i = j;
+    // over a gap (router or DrayPulse was off) show no values from elsewhere
+    const at = Math.abs(data.times[i] - t) <= data.gap ? data.times[i] : null, x = geo.X(at ?? t);
+    const rows = shown().map(se => ({ se, v: at == null ? null : se.vals[i] }));
+    geo.cross.classList.remove('hidden');
+    fill(geo.cross, s('line', { class: 'cur', x1: x, x2: x, y1: T, y2: H - B }), rows.filter(r => r.v != null).map(r => s('circle', { class: 'c' + r.se.c, cx: x, cy: geo.Y(r.se.neg ? -r.v : r.v), r: 3.5 })));
+    if (y == null) { tip.classList.add('hidden'); return; }
+    let near = null, best = 40;
+    for (const r of rows) if (r.v != null) { const d = Math.abs(geo.Y(r.se.neg ? -r.v : r.v) - y); if (d < best) { best = d; near = r; } }
+    fill(tip, h('div', { class: 'tc-time' }, new Date(at ?? t).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })),
+      rows.map(r => h('div', { class: 'tc-row' + (r === near ? ' near' : '') }, h('i', { class: 'sw c' + r.se.c + (r.se.neg ? ' neg' : '') }), h('span', { class: 'grow' }, r.se.name), h('b', null, r.v == null ? 'không có' : o.fmt(r.v)))));
+    tip.classList.remove('hidden');
+    const w = tip.offsetWidth, left = x + 14 + w > geo.W ? x - w - 14 : x + 14;
+    tip.style.left = Math.max(0, left) + 'px';
+    tip.style.top = Math.max(0, Math.min(H - tip.offsetHeight, y - tip.offsetHeight / 2)) + 'px';
+  };
+  const hideHover = () => { hoverT = null; tip.classList.add('hidden'); if (geo) geo.cross.classList.add('hidden'); };
+  const share = (t, y) => o.group.forEach(c => c === self ? hover(t, y) : c.hover(t, null));
+  const leave = () => o.group.forEach(c => c.leave());
+
+  let drag = null;
+  const pos = e => { const r = plot.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  plot.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'mouse' || e.button !== 0 || !geo) return;
+    drag = { x: pos(e)[0], from: geo.at(pos(e)[0]) }; plot.setPointerCapture(e.pointerId);
   });
-  hit.addEventListener('pointerleave', () => { cur.classList.add('hidden'); tip.classList.add('hidden'); });
-  return svg;
+  plot.addEventListener('pointermove', e => {
+    if (!geo) return;
+    const [x, y] = pos(e);
+    share(geo.at(x), y);
+    if (!drag || Math.abs(x - drag.x) < 6) return;
+    const a = geo.X(drag.from), b = geo.X(geo.at(x));
+    geo.sel.setAttribute('x', Math.min(a, b)); geo.sel.setAttribute('width', Math.abs(a - b)); geo.sel.classList.remove('hidden');
+  });
+  const drop = e => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    if (geo) geo.sel.classList.add('hidden');
+    if (e.type !== 'pointerup' || !geo || Math.abs(pos(e)[0] - d.x) < 6) return;
+    const t = geo.at(pos(e)[0]), a = Math.min(t, d.from), b = Math.max(t, d.from), least = data.gap * 1.5;
+    const pad = Math.max(0, least - (b - a)) / 2; // keep at least a few samples in view
+    o.group.forEach(c => c.zoom([a - pad, b + pad]));
+  };
+  plot.addEventListener('pointerup', drop); plot.addEventListener('pointercancel', drop);
+  plot.addEventListener('pointerleave', leave); plot.addEventListener('blur', leave);
+  plot.addEventListener('dblclick', () => o.group.forEach(c => c.zoom(null)));
+  plot.addEventListener('keydown', e => {
+    const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (e.key === 'Escape') return leave();
+    if (!d || !geo || !geo.idx.length) return;
+    e.preventDefault();
+    const k = hoverT == null ? geo.idx.length - 1 : geo.idx.reduce((b, j, n) => Math.abs(data.times[j] - hoverT) < Math.abs(data.times[geo.idx[b]] - hoverT) ? n : b, 0) + d;
+    share(data.times[geo.idx[Math.min(geo.idx.length - 1, Math.max(0, k))]], H / 3);
+  });
+  let width = 0;
+  new ResizeObserver(() => { if (plot.clientWidth !== width) { width = plot.clientWidth; draw(); } }).observe(plot);
+
+  const self = {
+    el, hover, leave: hideHover,
+    zoom(z) { zoom = z; if (data) draw(); },
+    set(d) {
+      if (!d.keepZoom) { zoom = null; hidden.clear(); }
+      data = d;
+      if (!drag) draw();
+    },
+  };
+  o.group = o.group || [];
+  o.group.push(self);
+  return self;
 }
 
 // ---------- admin: routers ----------
@@ -2041,7 +2289,10 @@ function accountPage() {
       const p1 = h('input', { type: 'password', required: true, minlength: 10, autocomplete: 'new-password' });
       const p2 = h('input', { type: 'password', required: true, autocomplete: 'new-password' });
       const btn = h('button', { class: 'primary', type: 'submit' }, 'Đổi mật khẩu');
-      main.append(h('form', { class: 'panel', onsubmit: e => { e.preventDefault(); busy(btn, async () => {
+      const look = h('div', { class: 'seg' }, [['auto', 'Theo hệ thống'], ['light', '☀ Sáng'], ['dark', '☾ Tối']].map(([k, t]) => h('button', { type: 'button', 'data-k': k, onclick: () => theme.set(k) }, t)));
+      const mark = () => [...look.children].forEach(b => { b.classList.toggle('on', b.dataset.k === theme.choice); b.setAttribute('aria-pressed', String(b.dataset.k === theme.choice)); });
+      mark(); document.addEventListener('themechange', () => mark());
+      main.append(h('div', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, 'Giao diện')), h('div', { class: 'panel-b row' }, look, h('span', { class: 'hint' }, 'Lưu trên trình duyệt này.'))), h('br'), h('form', { class: 'panel', onsubmit: e => { e.preventDefault(); busy(btn, async () => {
         if (p1.value !== p2.value) throw new Error('Hai mật khẩu mới không khớp');
         await api('POST', '/api/me/password', { old: old.value, new: p1.value });
         old.value = p1.value = p2.value = ''; toast('Đã đổi mật khẩu. Các thiết bị khác đã bị đăng xuất.', 'ok');
