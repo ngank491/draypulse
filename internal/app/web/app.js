@@ -161,7 +161,7 @@ function tablePanel(title, key, extra) {
 // ---------- modal ----------
 function modal(title, content, actions) {
   const bg = h('div', { class: 'modal-bg' });
-  const close = () => { bg.remove(); ui.modal = false; };
+  const close = () => { bg.remove(); ui.modal = !!$('.modal-bg'); };
   const foot = h('div', { class: 'modal-foot' });
   for (const a of actions || []) foot.append(h('button', { class: a.cls || '', type: a.submit ? 'submit' : 'button', onclick: a.submit ? null : () => a.fn(close) }, a.t));
   // the main action may wait on the router for a while: show it and ignore repeated clicks
@@ -189,6 +189,11 @@ function modal(title, content, actions) {
   const first = form.querySelector('input:not([type=checkbox]),select');
   if (first) first.focus();
   return close;
+}
+// a dialog belongs to the page that opened it: leaving the page or signing out closes it
+function closeModals() {
+  document.querySelectorAll('.modal-bg').forEach(el => el.remove());
+  ui.modal = false;
 }
 const field = (label, input, cls) => h('label', { class: 'f ' + (cls || '') }, label, input);
 const check = (label, input) => h('label', { class: 'cb' }, input, label);
@@ -245,6 +250,7 @@ function shell() {
 function route() {
   if (!me) return;
   clearInterval(timer);
+  closeModals();
   const parts = (location.hash || '#/').slice(2).split('?')[0].split('/');
   const main = shell();
   let p;
@@ -273,6 +279,7 @@ async function refresh() {
 // ---------- auth screens ----------
 async function showAuth() {
   clearInterval(timer);
+  closeModals();
   let needed = false;
   try { needed = (await api('GET', '/api/setup')).needed; } catch { }
   needed ? showSetup() : showLogin();
