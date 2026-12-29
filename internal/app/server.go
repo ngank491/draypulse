@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -481,7 +482,14 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u *User) {
 	if r.URL.Query().Get("hours") == "" {
 		hours = 24
 	}
-	iface := r.URL.Query().Get("iface")
+	// one or more interfaces (?iface=WAN1&iface=WAN2); rates of each come back
+	// in "ifaces" as lists aligned with "points", the first one also in rx/tx
+	var ifaces []string
+	for _, n := range r.URL.Query()["iface"] {
+		if n != "" && !slices.Contains(ifaces, n) && len(ifaces) < 16 {
+			ifaces = append(ifaces, n)
+		}
+	}
 	samples, err := s.st.Samples(id, nowMs()-int64(hours)*3600000)
 	if err != nil {
 		serverErr(w, err)
@@ -495,9 +503,21 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u *User) {
 		Rx  *float64 `json:"rx"`
 		Tx  *float64 `json:"tx"`
 	}
-	type agg struct{ cpu, mem, rx, tx, nc, nm, ni float64 }
+	type rate struct{ rx, tx, n float64 }
+	type agg struct {
+		cpu, mem, nc, nm float64
+		ifs              []rate
+	}
+	type ifHistory struct {
+		Rx []*float64 `json:"rx"`
+		Tx []*float64 `json:"tx"`
+	}
+	perIface := make(map[string]*ifHistory, len(ifaces))
+	for _, n := range ifaces {
+		perIface[n] = &ifHistory{Rx: []*float64{}, Tx: []*float64{}}
+	}
 	var points []point
-	var cur agg
+	cur := agg{ifs: make([]rate, len(ifaces))}
 	var curT int64 = -1
 	emit := func() {
 		if curT < 0 {
@@ -511,14 +531,21 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u *User) {
 			v := math.Round(sum/n*10) / 10
 			return &v
 		}
-		p.CPU, p.Mem, p.Rx, p.Tx = avg(cur.cpu, cur.nc), avg(cur.mem, cur.nm), avg(cur.rx, cur.ni), avg(cur.tx, cur.ni)
+		p.CPU, p.Mem = avg(cur.cpu, cur.nc), avg(cur.mem, cur.nm)
+		for i, n := range ifaces {
+			rx, tx := avg(cur.ifs[i].rx, cur.ifs[i].n), avg(cur.ifs[i].tx, cur.ifs[i].n)
+			if i == 0 {
+				p.Rx, p.Tx = rx, tx
+			}
+			perIface[n].Rx, perIface[n].Tx = append(perIface[n].Rx, rx), append(perIface[n].Tx, tx)
+		}
 		points = append(points, p)
 	}
 	for _, x := range samples {
 		t := x.At / bucket * bucket
 		if t != curT {
 			emit()
-			cur, curT = agg{}, t
+			cur, curT = agg{ifs: make([]rate, len(ifaces))}, t
 		}
 		if x.CPU.Valid {
 			cur.cpu += x.CPU.Float64
@@ -528,13 +555,15 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u *User) {
 			cur.mem += x.Mem.Float64
 			cur.nm++
 		}
-		if iface != "" {
+		if len(ifaces) > 0 {
 			var d map[string][2]float64
 			if json.Unmarshal([]byte(x.Data), &d) == nil {
-				if v, ok := d[iface]; ok {
-					cur.rx += v[0]
-					cur.tx += v[1]
-					cur.ni++
+				for i, n := range ifaces {
+					if v, ok := d[n]; ok {
+						cur.ifs[i].rx += v[0]
+						cur.ifs[i].tx += v[1]
+						cur.ifs[i].n++
+					}
 				}
 			}
 		}
@@ -543,7 +572,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u *User) {
 	if points == nil {
 		points = []point{}
 	}
-	writeJSON(w, 200, map[string]any{"points": points, "bucket": bucket})
+	writeJSON(w, 200, map[string]any{"points": points, "bucket": bucket, "ifaces": perIface})
 }
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request, u *User) {
