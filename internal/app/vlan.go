@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"net/netip"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -87,6 +88,20 @@ func inNetwork(ip, network string) bool {
 	return err == nil && pfx.Contains(a)
 }
 
+var reLANPort = regexp.MustCompile(`^LAN_PORT\d+$`)
+
+// lanLinkTrusted: DrayOS builds for the Vigor 2926 and 3912 report every LAN
+// port as up, plugged in or not. The link state is believed only when at least
+// one port is reported down. The web UI (lanPorts in app.js) does the same.
+func lanLinkTrusted(ifs []Iface) bool {
+	for _, it := range ifs {
+		if reLANPort.MatchString(it.Name) && !it.Running {
+			return true
+		}
+	}
+	return false
+}
+
 // vlanViews builds the VLAN and LAN tables (rs.mu held for reading).
 func (rs *RState) vlanViews() ([]VlanView, []LanView) {
 	lans := map[string]Row{}
@@ -100,7 +115,11 @@ func (rs *RState) vlanViews() ([]VlanView, []LanView) {
 		leases[l["server"]]++
 	}
 	ifRun := map[string]bool{}
+	trusted := lanLinkTrusted(rs.Ifaces)
 	for _, it := range rs.Ifaces {
+		if reLANPort.MatchString(it.Name) && !trusted && it.RxBytes+it.TxBytes == 0 {
+			continue // "up" means nothing here: unknown
+		}
 		ifRun[it.Name] = it.Running && !it.Disabled
 	}
 	// clients counted per VLAN index (from ARP) and per subnet (from IP)

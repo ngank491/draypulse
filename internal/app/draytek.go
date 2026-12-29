@@ -361,6 +361,8 @@ func drayIfType(name string, ifType int) string {
 	return "other"
 }
 
+var rePVC = regexp.MustCompile(`(?i)^PVC channel`)
+
 func (d *draytekSource) interfaces(ctx context.Context) ([]Row, error) {
 	if d.snmp == nil {
 		return d.interfacesCLI(ctx)
@@ -387,6 +389,10 @@ func (d *draytekSource) interfaces(ctx context.Context) ([]Row, error) {
 		names[it.Index] = it.Name
 		// skip loopback and the long list of unused virtual WANs
 		if it.IfType == 24 || strings.EqualFold(it.Name, "Loopback") || (reVWAN.MatchString(it.Name) && it.Admin != 1) {
+			continue
+		}
+		// DSL channels a router without DSL still lists (admin status 0)
+		if rePVC.MatchString(it.Name) && it.Admin != 1 {
 			continue
 		}
 		rx, tx := it.RxB, it.TxB

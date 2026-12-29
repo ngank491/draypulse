@@ -541,17 +541,16 @@ function tabOverview(id) {
   };
 
   const drawPorts = v => {
-    const wans = new Map(v.wans.map(w => [w.iface, w]));
-    const list = v.ifaces.filter(i => ['wan', 'dsl', 'ether', 'wlan'].includes(i.type) && !(i.type === 'wan' && i.disabled));
+    const lp = lanPorts(v);
+    const list = [...wanPorts(v).filter(i => i.st !== 'off'), ...lp.list, ...v.ifaces.filter(i => i.type === 'wlan')
+      .map(i => ({ ...i, st: i.disabled ? 'off' : i.running ? 'up' : 'idle', text: i.disabled ? 'Tắt' : i.running ? 'Có link' : 'Không link' }))];
     const tile = i => {
-      const w = wans.get(i.name), name = i.name.replace(/^LAN_PORT/, 'P');
-      // an unplugged LAN port is normal; only a watched WAN without link is a fault
-      const st = i.disabled ? 'off' : i.running ? 'up' : w && w.configured ? 'down' : 'idle';
-      const busyBps = (i.rxBps || 0) + (i.txBps || 0);
-      return h('a', { class: `port ${st} ${i.type === 'wan' || i.type === 'dsl' ? 'wan' : ''}`, href: `#/r/${id}/ports`,
-        title: `${i.name}${i.comment ? ' – ' + i.comment : ''}\n${i.disabled ? 'Đã tắt' : i.running ? 'Có link' : 'Không có link'}\nVào ${fmtBps(i.rxBps)} · Ra ${fmtBps(i.txBps)}` },
+      const lan = !!i.short, down = lan ? i.txBps : i.rxBps, up = lan ? i.rxBps : i.txBps, sum = (down || 0) + (up || 0), rated = !lan || lp.counted;
+      const sub = i.st !== 'up' ? i.text.toLowerCase() : rated && sum >= 1000 ? fmtBps(sum).replace(/bps$/, 'b/s') : i.clients ? i.clients + ' client' : i.text.toLowerCase();
+      return h('a', { class: `port ${i.st} ${lan ? '' : 'wan'}`, href: `#/r/${id}/ports`,
+        title: [i.name + (i.comment ? ' – ' + i.comment : ''), i.text, i.clients ? i.clients + ' client hoạt động' : '', rated ? `Tải xuống ${fmtBps(down)} · Tải lên ${fmtBps(up)}` : 'Router không đếm lưu lượng từng cổng LAN'].filter(Boolean).join('\n') },
         s('svg', { viewBox: '0 0 40 32', 'aria-hidden': 'true' }, s('path', { class: 'jack', d: 'M4,4H36V28H27V24H13V28H4Z' }), s('path', { class: 'pins', d: 'M11,4V10M15,4V10M19,4V10M23,4V10M27,4V10' })),
-        h('b', null, name), h('span', { class: 'small' }, i.disabled ? 'tắt' : i.running ? (busyBps >= 1000 ? fmtBps(busyBps).replace(/bps$/, 'b/s') : 'có link') : 'trống'));
+        h('b', null, i.short || i.name), h('span', { class: 'small' }, i.st === 'idle' ? 'trống' : sub));
     };
     fill(ports, list.length ? h('div', { class: 'ports' }, list.map(tile)) : h('div', { class: 'empty' }, 'Chưa đọc được danh sách cổng (cần SNMP).'));
   };
@@ -623,7 +622,7 @@ function tabOverview(id) {
           h('ul', null, iss.slice(0, 8).map(x => h('li', null, x.tab ? h('a', { href: `#/r/${id}/${x.tab}` }, x.text) : x.text)), iss.length > 8 ? h('li', null, `và ${iss.length - 8} vấn đề khác`) : null)) :
         h('div', { class: 'status-line up' }, h('b', null, '✓ Mọi thứ đang hoạt động bình thường')));
       drawSys(v); drawPorts(v); drawWans(v); drawDevs(v); drawNets(v);
-      const names = v.ifaces.filter(i => !i.disabled).map(i => i.name), wans = wanIfs();
+      const wans = wanIfs(), names = v.ifaces.filter(i => !i.disabled && ((i.rxBytes || 0) + (i.txBytes || 0) > 0 || wans.some(w => w.iface === i.name))).map(i => i.name); // nothing to draw for unused ports
       if (ui.hist.iface && !names.includes(ui.hist.iface)) ui.hist.iface = '';
       if (!ui.hist.iface && !wans.length) ui.hist.iface = names[0] || '';
       const opts = [...(wans.length ? [['', wans.length > 1 ? 'Tất cả WAN' : 'WAN']] : []), ...names.map(n => { const w = v.wans.find(x => x.iface === n); return [n, w && w.label ? `${n} (${w.label})` : n]; })];
@@ -861,23 +860,75 @@ function tabMap(id) {
 }
 
 // --- ports tab
+// LAN ports as far as the router can tell. Vigor 2926/3912 report every LAN port
+// as "up", plugged in or not, and the 2926 counts no traffic per port. The link
+// state is believed only when some port is down (same rule as lanLinkTrusted in
+// vlan.go); otherwise traffic and the clients seen on the port decide.
+function lanPorts(v) {
+  const list = v.ifaces.filter(i => /^LAN_PORT\d+$/.test(i.name)), used = i => (i.rxBytes || 0) + (i.txBytes || 0) > 0;
+  const trusted = list.some(i => !i.running), counted = list.some(used), online = {};
+  for (const c of v.clients || []) if (c.online && /^P\d+$/i.test(c.port || '')) { const k = c.port.toUpperCase(); online[k] = (online[k] || 0) + 1; }
+  // Vigor 3912 ports can serve as WAN: "LAN_PORT3" then carries the very traffic of WAN3
+  const near = (a, b) => a > 1e8 && b > 1e8 && Math.abs(a - b) < Math.max(a, b) * .03;
+  const wanOf = i => (v.ifaces.find(w => w.name === i.name.replace('LAN_PORT', 'WAN') && w.running && near(w.rxBytes, i.rxBytes) && near(w.txBytes, i.txBytes)) || {}).name;
+  return { trusted, counted, list: list.map(i => {
+    const wan = wanOf(i);
+    if (wan) return { ...i, short: i.name.replace('LAN_PORT', 'P'), clients: 0, st: 'up', text: 'Dùng cho ' + wan, rxBps: i.txBps, txBps: i.rxBps, rxBytes: i.txBytes, txBytes: i.rxBytes }; // rx is the download here
+    const short = i.name.replace('LAN_PORT', 'P'), clients = online[short] || 0, active = used(i) || clients > 0;
+    const st = i.disabled ? 'off' : trusted ? (i.running ? 'up' : 'idle') : active ? 'up' : 'idle';
+    return { ...i, short, clients, st, text: st === 'off' ? 'Tắt' : trusted ? (i.running ? 'Có link' : 'Không cắm') : active ? 'Đang dùng' : 'Không thấy dùng' };
+  }) };
+}
+// A WAN can be off in the router's own list while SNMP calls it enabled.
+function wanPorts(v) {
+  const det = new Map((v.sections.wan_status || []).map(x => [x.name, x])), wans = new Map(v.wans.map(w => [w.iface, w]));
+  return v.ifaces.filter(i => i.type === 'wan' || i.type === 'dsl').map(i => {
+    const x = det.get(i.name) || {}, w = wans.get(i.name) || {}, off = i.disabled || (x.enabled === 'false' && !i.running);
+    const st = off ? 'off' : i.running ? 'up' : w.configured ? 'down' : 'idle';
+    return { ...i, st, label: w.label || '', mode: x.mode || '', ip: w.publicIp || x.address || '', text: off ? 'Tắt' : i.running ? 'Có link' : w.configured ? 'Mất link' : 'Không link' };
+  });
+}
+
 function tabPorts(id) {
-  let p;
+  let wan, lan, other, wanOff, lanHint;
+  const state = i => badge({ up: 'up', down: 'down' }[i.st] || 'disabled', i.text);
+  const rowClass = i => i.st === 'off' || i.st === 'idle' ? 'off' : null;
+  const num = (t, k, fmt, has = () => true) => ({ t, num: true, v: i => has(i) ? i[k] || 0 : -1, r: i => has(i) ? fmt(i[k]) : h('span', { class: 'muted' }, '–') });
   return {
-    mount(el) { p = tablePanel('Interface', 'ports'); el.append(p.el); },
+    mount(el) {
+      wan = tablePanel('Đường WAN (Internet)', 'ports-wan'); lan = tablePanel('Mạng LAN', 'ports-lan'); other = tablePanel('Interface khác', 'ports-other');
+      wanOff = h('p', { class: 'hint' }); lanHint = h('p', { class: 'hint' });
+      el.append(h('div', { class: 'stack' }, wan.el, wanOff, lan.el, lanHint, other.el));
+    },
     update(v) {
-      const wans = new Set(v.wans.filter(w => w.configured).map(w => w.iface));
-      p.draw([
-        { t: '', v: i => i.running ? 1 : 0, r: i => h('span', { class: 'dot ' + (i.disabled ? '' : i.running ? 'up' : 'down') }) },
-        { t: 'Tên', v: i => i.name, r: i => h('div', null, h('b', null, i.name), wans.has(i.name) ? h('span', { class: 'chip', title: 'WAN' }, ' WAN') : null, i.comment ? h('div', { class: 'muted small' }, i.comment) : null) },
-        { t: 'Loại', v: i => i.type },
-        { t: 'Trạng thái', v: i => i.disabled ? 'tắt' : i.running ? 'chạy' : 'không link', r: i => i.disabled ? badge('disabled', 'Tắt') : badge(i.running ? 'up' : 'down', i.running ? 'Có link' : 'Không link') },
-        { t: 'Vào', num: true, v: i => i.rxBps, r: i => fmtBps(i.rxBps) },
-        { t: 'Ra', num: true, v: i => i.txBps, r: i => fmtBps(i.txBps) },
-        { t: 'Tổng vào', num: true, v: i => i.rxBytes, r: i => fmtBytes(i.rxBytes) },
-        { t: 'Tổng ra', num: true, v: i => i.txBytes, r: i => fmtBytes(i.txBytes) },
-        { t: 'MAC', v: i => i.mac, r: i => h('span', { class: 'mono small' }, i.mac || '') },
-      ], v.ifaces, { rowClass: i => i.disabled ? 'off' : null });
+      const ws = wanPorts(v), off = ws.filter(i => i.st === 'off'), lp = lanPorts(v), whole = v.ifaces.filter(i => i.name === 'LAN');
+      wan.draw([
+        { t: 'WAN', v: i => i.name, r: i => h('div', null, h('b', null, i.label || i.name), i.label ? h('div', { class: 'muted small' }, i.name) : null) },
+        { t: 'Trạng thái', v: i => i.text, r: state },
+        { t: 'Kiểu', v: i => i.mode, r: i => i.mode || '–' },
+        { t: 'IP public', v: i => ipKey(i.ip), r: i => h('span', { class: 'mono' }, i.ip || '–') },
+        num('Tải xuống', 'rxBps', fmtBps), num('Tải lên', 'txBps', fmtBps), num('Tổng tải xuống', 'rxBytes', fmtBytes), num('Tổng tải lên', 'txBytes', fmtBytes),
+      ], ws.filter(i => i.st !== 'off'), { rowClass, empty: 'Không có WAN nào đang bật.' });
+      wanOff.classList.toggle('hidden', !off.length);
+      wanOff.textContent = `Đang tắt trên router: ${off.map(i => i.name).join(', ')}.`;
+      const has = i => i.name === 'LAN' || lp.counted;
+      lan.draw([
+        { t: 'Cổng', v: i => i.name === 'LAN' ? 0 : +i.short.slice(1), r: i => i.name === 'LAN' ? h('div', null, h('b', null, 'Toàn mạng LAN'), h('div', { class: 'muted small' }, 'tổng của mọi cổng')) : h('b', null, i.short) },
+        { t: 'Trạng thái', v: i => i.text, r: state },
+        { t: 'Client hoạt động', num: true, v: i => i.clients, r: i => i.clients ? h('a', { href: `#/r/${id}/clients` }, String(i.clients)) : '–' },
+        num('Thiết bị tải xuống', 'txBps', fmtBps, has), num('Thiết bị tải lên', 'rxBps', fmtBps, has), num('Tổng tải xuống', 'txBytes', fmtBytes, has), num('Tổng tải lên', 'rxBytes', fmtBytes, has),
+      ], [...whole.map(i => ({ ...i, st: i.running ? 'up' : 'idle', text: i.running ? 'Hoạt động' : 'Không hoạt động', clients: v.clientsOnline || 0 })), ...lp.list], { rowClass });
+      const notes = [];
+      if (lp.list.length && !lp.counted) notes.push('Router này không đếm lưu lượng theo từng cổng LAN; chỉ có số tổng ở dòng “Toàn mạng LAN”.');
+      if (lp.list.length && !lp.trusted) notes.push('Router báo mọi cổng LAN đều có link dù có cắm dây hay không, nên trạng thái ở đây dựa vào ' + (lp.counted ? 'lưu lượng và ' : '') + 'client router ghi nhận trên cổng. Cổng có cắm dây mà không có hoạt động sẽ hiện “Không thấy dùng”.');
+      lanHint.classList.toggle('hidden', !notes.length); lanHint.textContent = notes.join(' ');
+      const rest = v.ifaces.filter(i => i.name !== 'LAN' && !['wan', 'dsl'].includes(i.type) && !/^LAN_PORT\d+$/.test(i.name));
+      other.el.classList.toggle('hidden', !rest.length);
+      other.draw([
+        { t: 'Tên', v: i => i.name, r: i => h('b', null, i.name) },
+        { t: 'Trạng thái', v: i => i.running ? 1 : 0, r: i => i.disabled ? badge('disabled', 'Tắt') : badge(i.running ? 'up' : 'disabled', i.running ? 'Có link' : 'Không link') },
+        num('Vào', 'rxBps', fmtBps), num('Ra', 'txBps', fmtBps), num('Tổng vào', 'rxBytes', fmtBytes), num('Tổng ra', 'txBytes', fmtBytes),
+      ], rest);
     },
   };
 }

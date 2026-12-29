@@ -151,6 +151,8 @@ Tab **VLAN** (cần Telnet/SSH) đọc mỗi phút lệnh `vlan status` và `sho
 
 DrayOS không có bộ đếm lưu lượng riêng cho từng VLAN qua SNMP; xem lưu lượng theo cổng LAN ở tab **Cổng**.
 
+Tab **Cổng** tách riêng WAN và LAN. Một số router (Vigor 2926, 3912) báo mọi cổng LAN đều có link dù không cắm dây, nên DrayPulse dựa vào lưu lượng và client trên cổng để ghi *Đang dùng* hoặc *Không thấy dùng*. Vigor 2926 cũng không đếm lưu lượng từng cổng LAN; khi đó chỉ có số tổng ở dòng *Toàn mạng LAN*.
+
 ### Chặn client
 
 Chặn một thiết bị **ra Internet** ngay từ DrayPulse:
