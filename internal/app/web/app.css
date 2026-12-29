@@ -238,3 +238,11 @@ tr.click:hover td { background: var(--accent-weak); }
 tr.sel td { background: var(--accent-weak); }
 tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 select.inline { width: auto; min-width: 140px; }
+.about { max-width: 900px; }
+.about-head { display: flex; gap: 20px; align-items: flex-start; }
+.about-head > .stack { min-width: 0; }
+.about-logo { width: 88px; height: 88px; flex: none; }
+.maker-logo { width: 56px; height: 56px; padding: 5px; border-radius: 10px; background: #fff; border: 1px solid var(--line); }
+.slogan { color: var(--accent); }
+.contacts { gap: 8px 20px; }
+@media (max-width: 520px) { .about-head { flex-direction: column; } .about-logo { width: 64px; height: 64px; } }
