@@ -408,6 +408,68 @@ func parseShowLan(s string) []Row {
 	return out
 }
 
+type vpnProfile struct {
+	Index, Name string
+	Online      bool
+}
+
+var reVPNListRow = regexp.MustCompile(`^\s*(\d{1,3})\s+(\S.*?)\s+(Enable|Disable)\s+(\S.*?)\s*$`)
+
+// parseVPNList reads "vpn list": one row per LAN-to-LAN profile. ok is false
+// when the firmware does not know the command.
+//
+//	Index   Profile       Active     Status
+//	 1      chinhanh                              Enable     Online
+//	 2      ???                                   Disable    ---
+func parseVPNList(s string) (out []vpnProfile, ok bool) {
+	for _, line := range strings.Split(s, "\n") {
+		if m := reVPNListRow.FindStringSubmatch(line); m != nil {
+			out = append(out, vpnProfile{Index: m[1], Name: m[2], Online: m[3] == "Enable" && strings.EqualFold(m[4], "Online")})
+		}
+	}
+	return out, len(out) > 0
+}
+
+var reVPNNetLine = regexp.MustCompile(`(?m)^\s*%\s*Remote Network (IP|Mask)\s*:\s*(\d+\.\d+\.\d+\.\d+)`)
+
+// parseVPNNet reads the remote network from "vpn list <n> net". The router
+// keeps the address as typed, often a host in the network (192.168.2.1/24).
+func parseVPNNet(s string) string {
+	v := map[string]string{}
+	for _, m := range reVPNNetLine.FindAllStringSubmatch(s, -1) {
+		v[m[1]] = m[2]
+	}
+	return maskedNet(v["IP"], v["Mask"])
+}
+
+func maskedNet(ip, mask string) string {
+	if ip == "" || mask == "" || ip == "0.0.0.0" {
+		return ""
+	}
+	_, n, err := net.ParseCIDR(ip + "/" + strconv.Itoa(maskBits(mask)))
+	if err != nil {
+		return ""
+	}
+	return n.String()
+}
+
+type vpnRoute struct{ Net, Via, If string }
+
+var reVPNRoute = regexp.MustCompile(`(?m)^\S*\s+(\d+\.\d+\.\d+\.\d+)/\s*(\d+\.\d+\.\d+\.\d+)\s+via\s+(\d+\.\d+\.\d+\.\d+),\s*(VPN-\d+)`)
+
+// parseVPNRoutes returns the routes of "ip route status" that go through a VPN:
+//
+//	S~      192.168.10.0/   255.255.255.0 via 198.51.100.7, VPN-1
+func parseVPNRoutes(s string) []vpnRoute {
+	var out []vpnRoute
+	for _, m := range reVPNRoute.FindAllStringSubmatch(s, -1) {
+		if n := maskedNet(m[1], m[2]); n != "" {
+			out = append(out, vpnRoute{Net: n, Via: m[3], If: m[4]})
+		}
+	}
+	return out
+}
+
 var reSessLine = regexp.MustCompile(`(?m)^\s*%?\s*(.+?)\s*:\s*(\d+)\s*$`)
 
 // parseShowSession reads "show session":

@@ -46,7 +46,7 @@ DrayPulse đọc router Vigor (DrayOS 3.9 / 4.x: Vigor 2135, 2765, 2865, 2866, 2
 | CPU, RAM, uptime, model, firmware | ✔ | (firmware) | |
 | Lưu lượng từng cổng LAN / WAN | ✔ | | |
 | Link WAN lên/xuống | ✔ | ✔ | |
-| VPN đang kết nối (LAN-to-LAN, Dial-in) | ✔ | | |
+| VPN đang kết nối (LAN-to-LAN, Dial-in) | ✔ | LAN-to-LAN, khi SNMP của router không có bảng VPN (ví dụ Vigor2926 plus) | |
 | IP public, gateway, kiểu kết nối từng WAN | | ✔ | |
 | Kiểm tra Internet riêng từng WAN (`ip ping … WAN1`) | | ✔ | |
 | Client: bảng ARP, DHCP lease, tên máy, cổng LAN | | ✔ | |
@@ -150,6 +150,8 @@ Tab **VLAN** (cần Telnet/SSH) đọc mỗi phút lệnh `vlan status` và `sho
 - **Cảnh báo**: chức năng VLAN bị bật/tắt; một VLAN bị bật, tắt hoặc đổi VID/cổng/subnet (gửi Telegram/Zalo, vì một cổng bị chuyển sang mạng khác là thay đổi bảo mật); DHCP của một subnet dùng từ 90% địa chỉ (báo lại khi xuống dưới 80%).
 
 DrayOS không có bộ đếm lưu lượng riêng cho từng VLAN qua SNMP; xem lưu lượng theo cổng LAN ở tab **Cổng**.
+
+Tab **Cổng** tách riêng WAN và LAN. Một số router (Vigor 2926, 3912) báo mọi cổng LAN đều có link dù không cắm dây, nên DrayPulse dựa vào lưu lượng và client trên cổng để ghi *Đang dùng* hoặc *Không thấy dùng*. Vigor 2926 cũng không đếm lưu lượng từng cổng LAN; khi đó chỉ có số tổng ở dòng *Toàn mạng LAN*.
 
 ### Chặn client
 

@@ -36,14 +36,19 @@ var cliAllowed = map[string]bool{
 	"sys version": true, "sys iface": true, "show status": true, "show lan": true, "show statistic": true,
 	"wan status": true, "ip arp status": true, "ip dhcpc status": true, "ip route status": true,
 	"srv dhcp status": true, "mngt rmtcfg status": true, "sys syslog status": true, "vlan status": true,
+	"vpn list":     true,
 	"show session": true, "ip session status": true, "ip session show": true, "ip dataflowmonitor status": true,
 }
 
 var reCLIPing = regexp.MustCompile(`^ip ping \d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3} (AUTO|WAN\d{1,2})$`)
 
+// Only the network part of a VPN profile is read: "in", "out" and "all" print
+// user names and may print keys.
+var reCLIVPNNet = regexp.MustCompile(`^vpn list \d{1,3} net$`)
+
 func cliCommandAllowed(cmd string) bool {
 	cmd = strings.TrimSpace(cmd)
-	return cliAllowed[cmd] || reCLIPing.MatchString(cmd)
+	return cliAllowed[cmd] || reCLIPing.MatchString(cmd) || reCLIVPNNet.MatchString(cmd)
 }
 
 // cliWriteAllowed are the only configuration changes DrayPulse can make, used

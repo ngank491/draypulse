@@ -1602,7 +1602,7 @@ func (s *Server) removeSyslogSource(w http.ResponseWriter, r *http.Request, u *U
 // diagCommands are offered in the UI; only these can be run from it.
 var diagCommands = []string{"sys version", "wan status", "show status", "ip arp status", "srv dhcp status",
 	"vlan status", "show lan", "sys iface", "ip bindmac show", "mngt rmtcfg status", "ip dhcpc status",
-	"show session", "ip session status", "ip session show", "ip dataflowmonitor status"}
+	"show session", "vpn list", "ip route status", "ip session status", "ip session show", "ip dataflowmonitor status"}
 
 func (s *Server) runCLI(w http.ResponseWriter, r *http.Request, u *User) {
 	var in struct {

@@ -35,6 +35,7 @@ Không có trên các walk đã xem (2920/2927/2962): `ifXTable` (bộ đếm 64
 | `wan status` / `show status` | trạng thái, kiểu, IP, gateway, DNS, uptime từng WAN |
 | `ip arp status` | client đang hoạt động, HOST ID, interface, VLAN, cổng LAN |
 | `srv dhcp status` | DHCP lease |
+| `vpn list`, `vpn list <n> net`, `ip route status` | VPN LAN-to-LAN đang nối, mạng và IP phía kia, chỉ khi SNMP không có bảng VPN (đã thấy trên Vigor2926 plus 4.4.3). Số `VPN-<n>` trong bảng định tuyến không phải số profile |
 | `ip ping <IP> <AUTO\|WANx>` | kiểm tra Internet riêng từng WAN |
 | `vlan status`, `show lan` | VLAN (VID, cổng thành viên, subnet) và subnet LAN + DHCP pool |
 | `mngt rmtcfg status`, `sys iface`, `ip dhcpc status` | chỉ cho phần kiểm tra bảo mật |

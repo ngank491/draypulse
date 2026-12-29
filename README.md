@@ -143,7 +143,7 @@ Mục **🛠 Tạo lệnh cấu hình router** trong form này sinh sẵn commun
 | Nguồn | Dữ liệu đọc được |
 |---|---|
 | SNMP v1, v2c, v3 | CPU, RAM, model, firmware, lưu lượng từng cổng, VPN |
-| SSH hoặc Telnet | Chi tiết WAN, IP public, client, VLAN, session NAT, kiểm tra Internet từng WAN, chặn client |
+| SSH hoặc Telnet | Chi tiết WAN, IP public, client, VLAN, session NAT, VPN LAN-to-LAN (khi SNMP không có), kiểm tra Internet từng WAN, chặn client |
 | Syslog | VPN kết nối/ngắt, WAN lên/xuống, đăng nhập quản trị, thiết bị đang truy cập gì |
 
 Xem từng bước và cách xử lý sự cố trong [hướng dẫn chi tiết](docs/HUONG-DAN.md). Hướng dẫn này cũng có trong menu **Hướng dẫn** của phần mềm.
