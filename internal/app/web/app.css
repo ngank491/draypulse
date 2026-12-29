@@ -205,7 +205,7 @@ label.cb { display: flex; gap: 8px; align-items: center; font-size: 13.5px; curs
 .gauge .val { stroke: var(--up); } .gauge.warn .val { stroke: var(--warn); } .gauge.bad .val { stroke: var(--down); }
 .gauge .zone { stroke-width: 2.5; } .gauge .zone.ok { stroke: var(--up); } .gauge .zone.warn { stroke: var(--warn); } .gauge .zone.bad { stroke: var(--down); }
 .gauge text { fill: var(--text); font-size: 23px; font-weight: 700; }
-.g-label { font-weight: 600; margin-top: -8px; }
+.g-label { font-weight: 600; margin-top: -4px; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; margin: 0; flex: 1; min-width: 210px; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .ports { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px; }
@@ -222,7 +222,7 @@ label.cb { display: flex; gap: 8px; align-items: center; font-size: 13.5px; curs
 .wan-card.down { border-color: var(--down); }
 .rates { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 12px 0; }
 .rate .num { font-size: 21px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.rate .arrow { font-style: normal; } .rate.in { --c: var(--s1); } .rate.out { --c: var(--s2); }
+.rate .arrow { font-style: normal; }
 .rate .arrow { color: var(--c); } .rate .bar { height: 5px; margin-top: 4px; } .rate .bar > i { background: var(--c); }
 .wan-kv { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12.5px; }
 .wan-kv > div { display: flex; gap: 6px; align-items: baseline; }

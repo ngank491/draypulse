@@ -493,6 +493,9 @@ function tabOverview(id) {
     return conf.length ? conf : all;
   };
 
+  // each WAN keeps its colour in the cards and the chart, whatever is selected
+  const colorOf = iface => (Math.max(0, wanIfs().findIndex(w => w.iface === iface)) % 4) + 1;
+
   const loadHist = async () => {
     lastHist = Date.now();
     const seq = ++histSeq, one = ui.hist.iface, hours = ui.hist.hours;
@@ -504,9 +507,9 @@ function tabOverview(id) {
     const now = Date.now(), key = hours + '|' + q;
     const base = { from: now - hours * 3600000, to: now, gap: d.bucket * 3, times: d.points.map(p => p.t), keepZoom: key === histKey };
     histKey = key;
-    traffic.set({ ...base, series: list.flatMap((w, i) => {
-      const x = (d.ifaces || {})[w.iface] || { rx: [], tx: [] }, n = one ? '' : (w.label || w.iface) + ' · ';
-      return [{ name: n + 'vào', c: one ? 1 : i % 4 + 1, vals: x.rx }, { name: n + 'ra', c: one ? 2 : i % 4 + 1, vals: x.tx, neg: true }];
+    traffic.set({ ...base, series: list.flatMap(w => {
+      const x = (d.ifaces || {})[w.iface] || { rx: [], tx: [] }, n = one ? '' : (w.label || w.iface) + ' · ', c = colorOf(w.iface);
+      return [{ name: n + 'vào', c, vals: x.rx }, { name: n + 'ra', c, vals: x.tx, neg: true }];
     }) });
     load.set({ ...base, series: [{ name: 'CPU', c: 5, vals: d.points.map(p => p.cpu) }, { name: 'RAM', c: 3, vals: d.points.map(p => p.mem) }] });
   };
@@ -548,15 +551,15 @@ function tabOverview(id) {
     const det = new Map((v.sections.wan_status || []).map(x => [x.name, x])), ses = new Map((v.sections.session || []).map(x => [x.name, +x.current]));
     const list = v.wans.some(w => w.configured) ? v.wans.filter(w => w.configured) : v.wans;
     const top = Math.max(1, ...list.map(w => Math.max(w.rxBps || 0, w.txBps || 0)));
-    const rate = (cls, sym, t, val) => { const bar = h('i'); bar.style.width = Math.max(0, (val || 0) * 100 / top) + '%';
-      return h('div', { class: 'rate ' + cls }, h('div', { class: 'small muted' }, h('i', { class: 'arrow' }, sym), ' ', t), h('div', { class: 'num' }, fmtBps(val)), h('div', { class: 'bar' }, bar)); };
+    const rate = (sym, t, val) => { const bar = h('i'); bar.style.width = Math.max(0, (val || 0) * 100 / top) + '%';
+      return h('div', { class: 'rate' }, h('div', { class: 'small muted' }, h('i', { class: 'arrow' }, sym), ' ', t), h('div', { class: 'num' }, fmtBps(val)), h('div', { class: 'bar' }, bar)); };
     fill(wanGrid, list.length ? list.map(w => {
       const x = det.get(w.iface) || {}, st = wanState(w), n = ses.get(w.iface);
       const text = st === 'up' ? (w.configured && w.inet.status === 'up' ? 'Internet thông' : 'Có link') : st === 'down' ? (w.configured && w.link.status !== 'down' ? 'Mất Internet' : 'Mất link') : 'Chưa rõ';
       const kv = (k, val, cls) => val ? h('div', null, h('span', { class: 'muted' }, k), h('span', { class: cls }, val)) : null;
-      return h('a', { class: 'panel wan-card ' + st, href: `#/r/${id}/wan` },
+      return h('a', { class: `panel wan-card ${st} c${colorOf(w.iface)}`, href: `#/r/${id}/wan` },
         h('div', { class: 'rc-head' }, h('span', { class: 'dot ' + st }), h('b', { class: 'grow' }, w.label || w.iface, w.label ? h('span', { class: 'muted small' }, ' ' + w.iface) : null), badge(st, text)),
-        h('div', { class: 'rates' }, rate('in', '▼', 'Tải xuống', w.rxBps), rate('out', '▲', 'Tải lên', w.txBps)),
+        h('div', { class: 'rates' }, rate('▼', 'Tải xuống', w.rxBps), rate('▲', 'Tải lên', w.txBps)),
         h('div', { class: 'wan-kv' }, kv('Ping', w.inet.rtt > 0 ? w.inet.rtt.toFixed(1) + ' ms' : null), kv('IP', w.publicIp || x.address, 'mono'), kv('Kiểu', x.mode),
           kv('Session', n >= 0 ? n.toLocaleString('vi') : null), kv('Đã nối', +x.uptime ? fmtDur(+x.uptime) : null)));
     }) : h('div', { class: 'panel empty' }, 'Chưa phát hiện đường WAN nào.'));
@@ -1553,7 +1556,7 @@ function timeChart(o) {
       svg.append(s('line', { class: k ? 'grid-l' : 'zero', x1: L, x2: W - R, y1: y, y2: y }), s('text', { x: L - 8, y: y + 4, 'text-anchor': 'end' }, axis(k * step)));
     }
     // round local times: every 1, 2, 5, 10… minutes up to whole days
-    const minPx = 62, per = (t1 - t0) / (W - L - R) * minPx;
+    const minPx = 46, per = (t1 - t0) / (W - L - R) * minPx;
     const tick = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 7200, 14400].map(m => m * MIN).find(m => m >= per) || 30 * DAY;
     const off = new Date(t0).getTimezoneOffset() * MIN;
     for (let t = Math.ceil((t0 - off) / tick) * tick + off; t <= t1; t += tick) {
