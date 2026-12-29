@@ -1585,8 +1585,24 @@ function routerForm(r, view, sys) {
       diagOut.classList.remove('hidden');
     }) }, 'Chạy')), diagOut,
     h('p', { class: 'hint' }, 'Chỉ chạy được các lệnh xem trong danh sách. Dùng để kiểm tra định dạng output của firmware khi một chức năng báo lỗi đọc dữ liệu.'));
+  // SSH host key: remembered at the first login, a changed key needs a decision
+  const keyBox = h('div', { class: 'full' });
+  const loadKey = async () => {
+    if (isNew || o.cli !== 'ssh') return;
+    let k; try { k = await api('GET', `/api/admin/routers/${r.id}/ssh-key`); } catch { return; }
+    fill(keyBox, k.offered ? h('div', { class: 'box bad' }, h('b', null, '⚠ Khoá SSH của router đã đổi. '),
+      'DrayPulse đang ngừng đăng nhập SSH và không gửi mật khẩu. Chỉ chấp nhận nếu bạn vừa thay, reset hoặc nâng cấp router; nếu không, có thể có thiết bị khác đang giả làm router.',
+      h('div', { class: 'small mono' }, 'Đã lưu: ' + k.known), h('div', { class: 'small mono' }, 'Router đưa ra: ' + k.offered),
+      h('button', { type: 'button', class: 'sm', onclick: e => busy(e.target, async () => {
+        if (!confirm('Chấp nhận khoá SSH mới của router?\n' + k.offered)) return;
+        await api('POST', `/api/admin/routers/${r.id}/ssh-key`, { fingerprint: k.offered });
+        toast('Đã chấp nhận khoá SSH mới', 'ok'); await loadKey();
+      }) }, 'Chấp nhận khoá mới'))
+      : k.known ? h('p', { class: 'hint' }, 'Khoá SSH đã lưu: ', h('span', { class: 'mono' }, k.known)) : null);
+  };
+  loadKey();
   const cliBox = h('div', { class: 'form full' }, field('Telnet/SSH', cli), field('Cổng', cliPort), field('Tài khoản quản trị router', user), field('Mật khẩu', pass),
-    field('Ping thiết bị LAN', pingFrom), diagBox,
+    field('Ping thiết bị LAN', pingFrom), keyBox, diagBox,
     h('p', { class: 'hint full' }, 'Telnet/SSH (tuỳ chọn) cho: trạng thái WAN chi tiết, IP public, bảng ARP & DHCP (client, tên máy, cổng LAN) và kiểm tra Internet riêng từng WAN bằng “ip ping … WANx”. DrayPulse chỉ gửi lệnh xem trong danh sách cố định.'));
   // --- client blocking (writes a firewall rule, IP groups and objects: off by default)
   const bkOn = h('input', { type: 'checkbox', checked: !!(o.block && o.block.enabled) });
@@ -1611,6 +1627,7 @@ function routerForm(r, view, sys) {
       drawDetected();
       fill(testOut, h('div', { class: 'box ok' }, `✓ Kết nối được: ${[res.identity, res.board, res.version && 'DrayOS ' + res.version].filter(Boolean).join(' · ')} · ${res.interfaces.length} interface` + (res.cli ? ` · CLI: ${res.cli}` : ''),
         (res.warnings || []).map(w => h('div', { class: 'err-line' }, w))));
+      await loadKey();
     }).catch(() => { }) }, 'Kiểm tra kết nối'), testOut),
     wizard);
   const syncMode = () => pullBox.classList.toggle('hidden', mode.value !== 'pull');

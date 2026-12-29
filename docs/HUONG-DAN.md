@@ -407,6 +407,7 @@ Nếu tài khoản bị lỗi (hết credit, key sai, quá tải) và bạn bậ
 | `router từ chối Telnet/SSH` | Dịch vụ chưa bật hoặc không cho LAN/IP này | Bước D2; kiểm tra cổng và *LAN Access* |
 | `Telnet: sai user hoặc mật khẩu router` | Sai tài khoản, hoặc router đang khoá do đăng nhập sai nhiều lần (Brute Force Protection) | Đăng nhập thử bằng tay, đợi hết thời gian khoá |
 | `SSH: …handshake…` | Firmware cũ chỉ có thuật toán SSH đời cũ không tương thích | Cập nhật firmware hoặc dùng Telnet trong LAN |
+| `SSH: khoá của router đã đổi…` | Router vừa được thay, reset hoặc nâng cấp firmware; hoặc có thiết bị khác đang giả làm router | DrayPulse không gửi mật khẩu cho tới khi bạn xử lý. Nếu bạn biết lý do khoá đổi: **Router → Sửa → Telnet/SSH → Chấp nhận khoá mới**. Nếu không, kiểm tra thiết bị đang giữ IP của router trước |
 | Tab Client / DHCP trống | Chưa bật Telnet/SSH | Bật CLI ở bước D2 rồi sửa router trong DrayPulse |
 | WAN Internet báo “Lỗi kiểm tra” | Router không chạy được `ip ping` qua WAN đó | Kiểm tra tên WAN (WAN1…), WAN đang bật |
 | Tab VLAN trống | Chưa bật Telnet/SSH, hoặc firmware không có lệnh `vlan status` | Bật CLI; DrayOS 5 chưa được hỗ trợ |

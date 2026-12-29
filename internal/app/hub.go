@@ -302,6 +302,7 @@ type Hub struct {
 	syslog   *syslogServer
 
 	resolver *resolver
+	hostKeys *hostKeys
 
 	ctl sync.Mutex // serialises Reload/Remove
 	mu  sync.RWMutex
@@ -311,7 +312,21 @@ type Hub struct {
 }
 
 func NewHub(st *Store, box *Box, settings *SettingsStore, demo bool) *Hub {
-	return &Hub{st: st, box: box, settings: settings, demo: demo, rs: map[int64]*RState{}, resolver: newResolver()}
+	h := &Hub{st: st, box: box, settings: settings, demo: demo, rs: map[int64]*RState{}, resolver: newResolver()}
+	h.hostKeys = newHostKeys(st, h.hostKeyAlert)
+	return h
+}
+
+// hostKeyAlert runs inside a CLI call: it must not take rs.mu.
+func (h *Hub) hostKeyAlert(routerID int64, msg string) {
+	r, err := h.st.GetRouter(routerID)
+	if err != nil {
+		log.Printf("router %d: %s", routerID, msg)
+		return
+	}
+	var eff effects
+	eff.add(nowMs(), "warning", "🔑", msg, true)
+	h.apply(*r, eff)
 }
 
 func (h *Hub) Start(ctx context.Context) error {
@@ -542,7 +557,11 @@ func (h *Hub) newSource(r *Router) (*draytekSource, error) {
 		}
 		json.Unmarshal([]byte(raw), &sec)
 	}
-	return newDraytekSource(r.Host, r.Opts, sec, r.Username, pass), nil
+	d := newDraytekSource(r.Host, r.Opts, sec, r.Username, pass)
+	if d.cli != nil {
+		d.cli.keys, d.cli.routerID = h.hostKeys, r.ID
+	}
+	return d, nil
 }
 
 // ---------- pull loop ----------
