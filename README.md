@@ -1,171 +1,217 @@
-# DrayPulse – giám sát router DrayTek Vigor gọn nhẹ
+# DrayPulse
 
-Một file chạy duy nhất (~20 MB RAM), không cần Node.js, Docker hay database riêng.
-Chạy trên Windows, Linux, macOS, Raspberry Pi, Docker và Home Assistant OS.
+[![CI](https://github.com/ngank491/draypulse/actions/workflows/ci.yml/badge.svg)](https://github.com/ngank491/draypulse/actions/workflows/ci.yml)
+[![Bản mới nhất](https://img.shields.io/github/v/release/ngank491/draypulse?label=b%E1%BA%A3n%20m%E1%BB%9Bi%20nh%E1%BA%A5t)](https://github.com/ngank491/draypulse/releases/latest)
 
-DrayPulse là bản "anh em" của **NetPulse** (giám sát MikroTik): giữ nguyên lõi cảnh báo, giao diện, sơ đồ mạng,
-Telegram/Zalo và trợ lý AI, nhưng lớp đọc router được viết lại cho **DrayTek Vigor (DrayOS 3.9 / 4.x)**.
+**Theo dõi router DrayTek Vigor ngay trong mạng của bạn, và nhận tin Telegram hoặc Zalo khi có sự cố.**
 
-## Ảnh chụp màn hình
+DrayPulse cho biết đường Internet nào đang lỗi, ai đang dùng mạng, VPN nào đang kết nối và router có quá tải không. Phần mềm chỉ gồm một file chạy, có giao diện web tiếng Việt, không cần cài thêm database. Chạy được trên Windows, Linux, macOS, Raspberry Pi, Docker và Home Assistant OS.
 
-<sub>Chụp từ chế độ <code>-demo</code> (Vigor2927 ảo).</sub>
+[Tải bản mới nhất](https://github.com/ngank491/draypulse/releases/latest) · [Cài đặt](#cài-đặt) · [Kết nối router](#kết-nối-router) · [Hướng dẫn chi tiết](docs/HUONG-DAN.md)
 
-<p align="center"><img src="docs/screenshots/tong-quan-router.png" alt="Tổng quan router Vigor: CPU, RAM, session NAT, biểu đồ lưu lượng"><br><sub>Tổng quan router Vigor: CPU, RAM, session NAT, biểu đồ lưu lượng</sub></p>
+![Trang tổng quan router: CPU, RAM, session, cổng, WAN và biểu đồ lưu lượng](docs/screenshots/tong-quan-router.png)
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/wan.png" alt="WAN: link, Internet, ping, IP public, wan status"><br><sub>WAN: link, Internet, ping, IP public, wan status</sub></td>
-<td width="50%"><img src="docs/screenshots/thiet-bi.png" alt="Thiết bị theo dõi: ping, độ sẵn sàng 24 giờ"><br><sub>Thiết bị theo dõi: ping, độ sẵn sàng 24 giờ</sub></td>
+<td width="50%"><img src="docs/screenshots/giao-dien-toi.png" alt="Biểu đồ lưu lượng, CPU và RAM với giao diện tối"><br><sub>Biểu đồ lưu lượng, CPU và RAM (giao diện tối)</sub></td>
+<td width="50%"><img src="docs/screenshots/wan.png" alt="Tab WAN: link, Internet, ping và IP public của từng đường"><br><sub>Từng đường WAN: link, Internet, ping, IP public</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/screenshots/so-do-mang.png" alt="Sơ đồ mạng kéo thả"><br><sub>Sơ đồ mạng kéo thả</sub></td>
-<td width="50%"><img src="docs/screenshots/kiem-tra-ai.png" alt="Kiểm tra bảo mật & hiệu suất, kèm cách khắc phục"><br><sub>Kiểm tra bảo mật & hiệu suất, kèm cách khắc phục</sub></td>
+<td width="50%"><img src="docs/screenshots/so-do-mang.png" alt="Sơ đồ mạng"><br><sub>Sơ đồ mạng kéo thả</sub></td>
+<td width="50%"><img src="docs/screenshots/kiem-tra-ai.png" alt="Báo cáo kiểm tra bảo mật và hiệu suất"><br><sub>Kiểm tra bảo mật và hiệu suất, kèm cách khắc phục</sub></td>
 </tr>
 </table>
 
+<sub>Ảnh chụp từ chế độ dùng thử, với router Vigor2927 mô phỏng.</sub>
+
 ## Tính năng
 
-- **Ba cách đọc router, bổ sung cho nhau**
-  - **SNMP v1/v2c/v3**: CPU, RAM, uptime, model, firmware, lưu lượng từng cổng LAN/WAN, danh sách VPN đang kết nối (DRAYTEK-MIB).
-  - **Telnet / SSH** (tuỳ chọn): trạng thái WAN chi tiết, IP public, bảng ARP và DHCP lease (client, tên máy, cổng LAN), VLAN, kiểm tra Internet riêng từng WAN bằng `ip ping … WANx`. Chỉ gửi lệnh xem trong danh sách cố định (riêng tính năng chặn client có danh sách lệnh ghi riêng, tắt mặc định).
-  - **Syslog** (tuỳ chọn, UDP 514/5514): router tự đẩy log; sự kiện VPN kết nối/ngắt, WAN lên/xuống, đăng nhập quản trị. Tab Syslog có khung chẩn đoán và gán địa chỉ gửi bằng một nút.
-- **Tổng quan nhiều router**: CPU, RAM, uptime, firmware, trạng thái WAN và số thiết bị lỗi trên một màn hình.
-- **WAN đa đường**: link + Internet từng WAN, IP public, đổi IP, tự gợi ý WAN đang bật trên router.
-- **VPN**: bảng LAN-to-LAN / Remote Dial-in đang kết nối, cảnh báo VPN PPTP.
-- **VLAN**: bấm vào từng VLAN/subnet để xem client của nó; VID, cổng thành viên (kèm trạng thái link), subnet, client và mức dùng DHCP; cảnh báo khi VLAN bị đổi cấu hình hoặc DHCP sắp hết địa chỉ.
-- **Chặn client theo thiết bị**: nút Chặn trong tab Client chặn một MAC ra Internet bằng Firewall của router (luật Data Filter + nhóm IP + đối tượng IP kiểu MAC, đúng cách DrayTek hướng dẫn) – thiết bị đổi IP vẫn bị chặn, tối đa 48 thiết bị/IP mỗi router. Tự đối chiếu mỗi 5 phút, (tuỳ chọn) gợi ý chặn MAC mới mang cùng tên máy để quản trị viên xác nhận, danh sách thiết bị không bao giờ chặn và nút Bỏ chặn tất cả. Không đụng tới luật, nhóm, đối tượng do bạn tạo.
-- **Session NAT**: số session đang dùng/tối đa của router và từng WAN, cảnh báo khi bảng session sắp đầy.
-- **Phát hiện DHCP giả mạo**: dò định kỳ các DHCP server trả lời trong mạng, cảnh báo khi có modem/router lạ cắm vào LAN.
-- **Thiết bị đang truy cập gì**: thống kê từ Firewall log (syslog) theo từng máy – IP/cổng/dịch vụ đích, số lần bị chặn.
-- **Thử lệnh xem trên router**: xem nguyên văn output các lệnh chỉ-đọc để chẩn đoán khác biệt firmware.
-- **Theo dõi thiết bị**: ping camera, switch, AP, NAS… mỗi 30 giây (từ máy DrayPulse hoặc từ router). Độ trễ và tỷ lệ sẵn sàng 24 giờ.
-- **Client**: gộp DHCP lease và ARP; tên máy (HOST ID, NetBIOS, mDNS), hãng theo MAC, cổng LAN (P1…).
-- **Sơ đồ mạng kéo thả**, **biểu đồ lịch sử** lưu lượng/CPU/RAM từ 1 giờ đến 30 ngày (bộ đếm 32-bit của DrayOS được tự nối dài thành 64-bit, không bị nhảy số khi tràn).
-- **Cảnh báo Telegram và Zalo**: chống báo nhầm (2 lần liên tiếp), không mất tin (lưu trước khi gửi), nhắc lại, bản tin hằng ngày, bot trả lời `/status`.
-- **Kiểm tra bảo mật & hiệu suất** cho DrayTek: quản trị từ Internet, SNMP community mặc định, Telnet không mã hoá, firmware cũ, VPN PPTP, WAN bật nhưng chết, CPU/RAM cao… Có trợ lý AI tuỳ chọn (Claude, ChatGPT, Gemini, DeepSeek, Ollama…) – mật khẩu không bao giờ rời máy, IP public/MAC được che.
-- **Phân quyền** quản trị viên / người xem, **sao lưu một chạm**.
+**Theo dõi**
 
-📘 **Hướng dẫn chi tiết: [docs/HUONG-DAN.md](docs/HUONG-DAN.md)** · Nguồn tham khảo kỹ thuật: [docs/DRAYTEK-NGUON.md](docs/DRAYTEK-NGUON.md)
+- **Nhiều router trên một màn hình**: CPU, RAM, session NAT, firmware, thời gian chạy và các vấn đề cần xem.
+- **Nhiều đường WAN**: tình trạng link và Internet của từng đường, IP public và sự kiện khi IP thay đổi.
+- **Client**: tên máy, hãng, IP, MAC, cổng LAN và VLAN. Có thể đặt tên riêng cho từng thiết bị.
+- **VLAN và VPN**: client và mức dùng DHCP của từng VLAN; các kết nối LAN-to-LAN và Remote Dial-in.
+- **Camera, switch, AP, NAS…**: ping định kỳ, độ trễ và tỷ lệ sẵn sàng 24 giờ.
+- **Biểu đồ** lưu lượng, CPU và RAM từ 1 giờ đến 30 ngày, xem nhiều cổng cùng lúc.
+- **Thiết bị đang truy cập gì**: IP, cổng và dịch vụ đích, lấy từ Firewall log của router.
 
-## Dùng thử ngay (không cần router)
+**Cảnh báo**
+
+- Gửi qua **Telegram** và **Zalo** khi mất router, WAN, Internet hoặc thiết bị; khi DHCP hay session NAT sắp đầy; khi VLAN bị đổi cấu hình hoặc có DHCP server lạ trong mạng.
+- Chỉ báo sau nhiều lần kiểm tra lỗi liên tiếp để tránh báo nhầm. Tin chưa gửi được sẽ tự gửi lại, giữ tối đa 24 giờ.
+- Có bản tin hằng ngày. Bot trả lời lệnh `/status`.
+
+**Xử lý và kiểm tra**
+
+- **Chặn client ra Internet** theo MAC bằng Firewall của router, nên thiết bị đổi IP vẫn bị chặn. Tính năng này tắt mặc định. Luật do bạn tự tạo trên router được giữ nguyên.
+- **Kiểm tra bảo mật và hiệu suất**: quản trị từ Internet, SNMP community mặc định, Telnet, VPN PPTP, firmware cũ… Phần này chạy trên máy bạn, không cần AI.
+- **Trợ lý AI** (tuỳ chọn): Claude, ChatGPT, Gemini, DeepSeek hoặc mô hình chạy tại chỗ bằng Ollama. Mật khẩu và community không bao giờ được gửi đi. IP public và MAC có thể được che.
+
+Có hai loại tài khoản, quản trị viên và người xem. Giao diện có chế độ sáng, tối hoặc theo hệ thống.
+
+## Dùng thử không cần router
+
+Trên Linux hoặc macOS:
 
 ```bash
 ./draypulse -demo -data ./demo-data
 ```
 
-Chế độ demo chạy một **Vigor2927 ảo** bên trong DrayPulse (SNMP agent + Telnet DrayOS giả lập trên 127.0.0.1), nên mọi dữ liệu đi qua đúng đường đọc thật: 2 WAN (VNPT, Viettel – WAN2 mất Internet 2 phút mỗi 15 phút), 2 VPN, 10 client, thiết bị chập chờn để thấy cảnh báo.
+Trên Windows:
+
+```powershell
+.\draypulse.exe -demo -data .\demo-data
+```
+
+Mở `http://localhost:8080`. Lệnh này tạo một router Vigor2927 mô phỏng có 2 WAN, 2 VPN và 10 client. WAN2 mất Internet 2 phút trong mỗi 15 phút để bạn thấy cảnh báo hoạt động.
 
 ## Cài đặt
 
+Ở lần chạy đầu, DrayPulse hiện một **mã khởi tạo**. Mở `http://<IP-máy-cài>:8080`, nhập mã này rồi tạo tài khoản quản trị.
+
 ### Windows
 
-1. Tải `draypulse-…-windows-amd64.zip` ở trang Releases rồi giải nén.
-2. Nhấp đúp `draypulse.exe`. Cửa sổ sẽ hiện **mã khởi tạo**.
-3. Mở `http://IP-máy-này:8080`, nhập mã khởi tạo rồi tạo tài khoản quản trị.
+1. Tải `draypulse-<phiên bản>-windows-amd64.zip` ở [trang phát hành](https://github.com/ngank491/draypulse/releases/latest) rồi giải nén.
+2. Nhấp đúp `draypulse.exe`. Mã khởi tạo hiện trong cửa sổ vừa mở.
 
-Dữ liệu nằm trong thư mục `data` cạnh file exe. Khi nâng cấp, chỉ cần thay file exe.
+Dữ liệu nằm trong thư mục `data` cạnh file chạy. DrayPulse ngừng theo dõi khi bạn đóng cửa sổ này.
 
-### Linux / Raspberry Pi
+### Linux và Raspberry Pi
+
+Chọn gói theo kết quả của lệnh `uname -m`: `x86_64` dùng **amd64**, `aarch64` dùng **arm64**. Trong thư mục chứa gói vừa tải:
 
 ```bash
-tar xzf draypulse-*-linux-arm64.tar.gz && cd draypulse-*/
-./draypulse -data /var/lib/draypulse
+tar xzf draypulse-*-linux-amd64.tar.gz
+cd draypulse-*-linux-amd64
+sudo sh ./install.sh
 ```
 
-Ví dụ chạy như dịch vụ systemd (`/etc/systemd/system/draypulse.service`):
+Script cài DrayPulse thành dịch vụ systemd, tự chạy khi khởi động máy, rồi in ra địa chỉ và mã khởi tạo. Dữ liệu nằm trong `/var/lib/draypulse`.
 
-```ini
-[Unit]
-Description=DrayPulse
-After=network-online.target
-[Service]
-ExecStart=/usr/local/bin/draypulse -data /var/lib/draypulse
-DynamicUser=yes
-StateDirectory=draypulse
-Restart=always
-[Install]
-WantedBy=multi-user.target
+- Đổi cổng web: `sudo sh ./install.sh --port 9090`
+- Gỡ cài đặt, giữ lại dữ liệu: `sudo sh ./install.sh --uninstall`
+
+Script chưa hỗ trợ **armv7** (Raspberry Pi OS 32-bit). Với gói này, hãy chạy trực tiếp `./draypulse -data ./data`.
+
+### macOS
+
+Tải gói **darwin-arm64** (chip Apple) hoặc **darwin-amd64** (chip Intel), giải nén rồi chạy trong Terminal:
+
+```bash
+./draypulse -data ./data
 ```
 
 ### Docker
 
 ```bash
-docker run -d --name draypulse --restart unless-stopped -p 8080:8080 -p 5514:5514/udp -v draypulse-data:/data ghcr.io/ngank491/draypulse:latest
+docker run -d --name draypulse --restart unless-stopped \
+  -p 8080:8080 -p 5514:5514/udp \
+  -v draypulse-data:/data \
+  ghcr.io/ngank491/draypulse:latest
 ```
 
-```bash
-docker logs draypulse
-```
-
-Lệnh thứ hai hiện mã khởi tạo. Có thể dùng `compose.yaml` thay cho lệnh `docker run`.
+Xem mã khởi tạo bằng `docker logs draypulse`. Nếu dùng Docker Compose, lấy file [compose.yaml](compose.yaml).
 
 ### Home Assistant OS
 
-Thêm `https://github.com/ngank491/draypulse` vào **Settings → Add-ons → Add-on Store → ⋮ → Repositories**, cài **DrayPulse**, đặt `admin_password` rồi Start.
+1. Vào **Settings → Add-ons → Add-on Store → ⋮ → Repositories**, thêm `https://github.com/ngank491/draypulse`.
+2. Cài **DrayPulse**, đặt `admin_password` trong phần cấu hình rồi bấm **Start**.
 
-Image Docker/Home Assistant chỉ được CI build khi đẩy tag phiên bản (ví dụ `git tag v0.1.0 && git push origin v0.1.0`). Ở lần đầu, vào GitHub → Packages → `draypulse` và `draypulse-ha` → Package settings → đổi sang **Public** để Home Assistant và Docker tải được mà không cần đăng nhập.
+### Nâng cấp
 
-### Tuỳ chọn
+Dữ liệu được giữ nguyên. Nên tải một bản sao lưu trước khi nâng cấp.
 
-| Cờ / biến môi trường | Ý nghĩa |
+| Cách cài | Cách nâng cấp |
 |---|---|
-| `-data` / `DRAYPULSE_DATA` | Thư mục dữ liệu (mặc định `./data`) |
-| `-listen` / `DRAYPULSE_LISTEN` | Địa chỉ lắng nghe (mặc định `:8080`) |
-| `-tls auto` / `DRAYPULSE_TLS=auto` | Bật HTTPS bằng chứng chỉ tự ký, lưu trong thư mục dữ liệu |
-| `-tls-cert`, `-tls-key` | Dùng chứng chỉ riêng của bạn |
-| `DRAYPULSE_ADMIN_PASSWORD` | Tạo admin ngay ở lần chạy đầu, không cần mã khởi tạo |
-| `-trust-proxy` | Tin header `X-Forwarded-*` (chỉ bật khi đứng sau reverse proxy). IP người dùng là địa chỉ **cuối** trong `X-Forwarded-For`, do chính proxy thêm vào |
-| `-syslog` / `DRAYPULSE_SYSLOG` | Cổng UDP nhận syslog từ router (mặc định `:514,:5514`; 514 cần root/CAP_NET_BIND_SERVICE; `off` để tắt) |
-| `-demo` | Tạo một router Vigor2927 mô phỏng (SNMP + Telnet giả lập chạy bên trong) để dùng thử |
+| Windows, macOS | Dừng DrayPulse, thay file chạy bằng bản mới rồi mở lại |
+| Linux | Giải nén gói mới và chạy lại `sudo sh ./install.sh`. Nếu đã đổi cổng, thêm lại `--port` |
+| Docker | Tải image mới bằng `docker pull`, rồi tạo lại container với cùng volume |
+| Home Assistant | Bấm **Update** trong trang add-on |
 
-## Kết nối router (tóm tắt)
+## Kết nối router
 
-Trên router (Web UI hoặc Telnet/SSH từ LAN), với `192.168.1.4` là máy chạy DrayPulse:
+Ví dụ dưới đây dùng `192.168.1.4` làm IP của máy chạy DrayPulse.
 
-1. **SNMP** – *System Maintenance → SNMP*: bật SNMP Agent, Get Community khó đoán, Manager Host IP = `192.168.1.4`.
-   ```
-   mngt snmp -e 1 -b 1 -g <Community> -m 192.168.1.4
-   ```
-2. **SSH/Telnet** (nên có) – *System Maintenance → Management*: bật SSH Server cho LAN. Không bật "Allow management from the Internet". DrayPulse lưu khoá SSH của router ở lần đăng nhập đầu; nếu khoá đổi, DrayPulse cảnh báo và không gửi mật khẩu cho tới khi bạn chấp nhận khoá mới.
-3. **Syslog** (tuỳ chọn) – *System Maintenance → SysLog / Mail Alert*:
-   ```
-   sys syslog -a 1 -s 1 -i 192.168.1.4 -d 514 -f 0 -v 1 -w 1 -r 1 -e 0
-   ```
-4. Trong DrayPulse: **Router → Thêm router**, nhập IP, community, tài khoản SSH → **Kiểm tra kết nối** → chọn WAN1/WAN2 → Lưu.
+1. **Bật SNMP** (nên có): vào *System Maintenance → SNMP*, bật SNMP Agent, đặt Get Community khó đoán và Manager Host IP là `192.168.1.4`.
+2. **Bật SSH cho LAN** (nên có): vào *System Maintenance → Management*. Không bật "Allow management from the Internet".
+3. **Gửi syslog** (tuỳ chọn): vào *System Maintenance → SysLog / Mail Alert*, gửi về `192.168.1.4`. Dùng cổng UDP 514, hoặc 5514 nếu bạn chạy Docker hay Home Assistant.
+4. **Thêm router**: trong DrayPulse, vào **Router → Thêm router**, nhập thông tin, bấm **Kiểm tra kết nối**, chọn các WAN cần theo dõi rồi lưu.
 
-Form **Thêm router** có mục **🛠 Tạo lệnh cấu hình router** sinh sẵn community ngẫu nhiên và các lệnh trên cho đúng router của bạn.
+Mục **🛠 Tạo lệnh cấu hình router** trong form này sinh sẵn community ngẫu nhiên và các lệnh cần chạy trên router của bạn.
+
+| Nguồn | Dữ liệu đọc được |
+|---|---|
+| SNMP v1, v2c, v3 | CPU, RAM, model, firmware, lưu lượng từng cổng, VPN |
+| SSH hoặc Telnet | Chi tiết WAN, IP public, client, VLAN, session NAT, kiểm tra Internet từng WAN, chặn client |
+| Syslog | VPN kết nối/ngắt, WAN lên/xuống, đăng nhập quản trị, thiết bị đang truy cập gì |
+
+Xem từng bước và cách xử lý sự cố trong [hướng dẫn chi tiết](docs/HUONG-DAN.md). Hướng dẫn này cũng có trong menu **Hướng dẫn** của phần mềm.
+
+### Router hỗ trợ
 
 | Model | Mức kiểm tra |
 |---|---|
 | Vigor 3912S (4.4.3.2), Vigor2926 plus (4.4.3) | Đã thử trên router thật |
-| Vigor 2927 / 2927Lac (4.4–4.5) | Theo mẫu output đã công bố (`sys version`, `show status`, `wan status`), chưa thử trên router thật |
-| Vigor 2962 (4.3) | Theo walk SNMP đã công bố, chưa thử trên router thật |
+| Vigor 2927, 2927Lac (4.4–4.5) | Theo mẫu output đã công bố, chưa thử trên router thật |
+| Vigor 2962 (4.3) | Theo dữ liệu SNMP đã công bố, chưa thử trên router thật |
+| Vigor 3900, 2960 và các model DrayOS 5 (2136ax, 2767, 167) | Chỉ dùng được phần SNMP chuẩn; SSH/Telnet chưa hỗ trợ đầy đủ |
 
-Dữ liệu test trong repo được viết lại theo định dạng của các nguồn ở [docs/DRAYTEK-NGUON.md](docs/DRAYTEK-NGUON.md), với số liệu giả.
+Các model DrayOS 3.9 và 4.x khác có thể dùng được nhưng chưa được kiểm tra. Nếu router của bạn hiển thị sai, hãy [báo lỗi](https://github.com/ngank491/draypulse/issues) kèm model và phiên bản firmware. Nhớ xoá mật khẩu, IP public và MAC trước khi gửi.
 
-Vigor 3900/2960 (Linux, CLI khác) và DrayOS 5 (Vigor 2136ax/2767/167, CLI `vigor>`) chưa được hỗ trợ đầy đủ qua CLI; SNMP chuẩn vẫn dùng được.
+## Tuỳ chọn
+
+| Cờ | Biến môi trường | Ý nghĩa |
+|---|---|---|
+| `-data` | `DRAYPULSE_DATA` | Thư mục dữ liệu, mặc định `data` |
+| `-listen` | `DRAYPULSE_LISTEN` | Địa chỉ và cổng web, mặc định `:8080` |
+| `-syslog` | `DRAYPULSE_SYSLOG` | Cổng UDP nhận syslog, mặc định `:514,:5514`; `off` để tắt. Trên Linux, cổng 514 cần quyền root hoặc `CAP_NET_BIND_SERVICE` |
+| `-tls auto` | `DRAYPULSE_TLS=auto` | Bật HTTPS bằng chứng chỉ tự ký |
+| `-tls-cert`, `-tls-key` | `DRAYPULSE_TLS_CERT`, `DRAYPULSE_TLS_KEY` | Bật HTTPS bằng chứng chỉ của bạn |
+| `-trust-proxy` | `DRAYPULSE_TRUST_PROXY` | Tin header `X-Forwarded-*`; chỉ bật khi đứng sau reverse proxy. IP người dùng là địa chỉ **cuối** trong `X-Forwarded-For` |
+| `-cookie-secure` | `DRAYPULSE_COOKIE_SECURE` | Luôn đặt cookie `Secure` |
+| `-demo` | `DRAYPULSE_DEMO` | Tạo router mô phỏng để dùng thử |
+| | `DRAYPULSE_ADMIN_PASSWORD` | Tạo tài khoản `admin` ở lần chạy đầu, không cần mã khởi tạo |
 
 ## Vận hành
 
-- **Quên mật khẩu**: dừng DrayPulse rồi chạy `draypulse reset-password -data <thư mục> admin "MatKhauMoi123"`.
-- **Sao lưu**: vào **Cài đặt → Tải bản sao lưu**. Để khôi phục, dừng DrayPulse, chép file vào `<data>/draypulse.db` và giữ nguyên `secret.key`.
-- **Dữ liệu**: `draypulse.db` (SQLite, WAL), `secret.key` (khoá AES-256-GCM để mã hoá mật khẩu router và Bot Token). Lịch sử được dọn tự động theo số ngày đặt trong Cài đặt.
-- **Bảo mật**:
-  - Mật khẩu băm bằng PBKDF2-SHA256 (300.000 vòng).
-  - Cookie `HttpOnly` và `SameSite`. Mọi yêu cầu thay đổi phải có header riêng chống CSRF.
-  - Có CSP chặt. Giao diện không dùng `innerHTML`, nên tên lấy từ router không chèn được mã.
-  - Mật khẩu router, community và mật khẩu SNMPv3 được mã hoá AES-256-GCM, không bao giờ trả về giao diện.
-  - CLI chỉ gửi lệnh *xem* trong danh sách cố định (kiểm tra ngay trong mã, có test); mọi lệnh khác bị chặn.
+**Sao lưu.** Vào **Cài đặt → Tải bản sao lưu**. File `secret.key` trong thư mục dữ liệu cần được giữ riêng: thiếu file này thì không giải mã được mật khẩu router và token đã lưu.
+
+**Khôi phục.** Dừng DrayPulse, chép bản sao lưu vào `<thư mục dữ liệu>/draypulse.db`, giữ nguyên `secret.key` rồi mở lại.
+
+**Quên mật khẩu.** Dừng DrayPulse rồi chạy lệnh sau với thư mục dữ liệu của bạn:
+
+```bash
+draypulse reset-password -data <thư mục dữ liệu> admin "MatKhauMoi123"
+```
+
+**Dọn lịch sử.** Dữ liệu cũ được xoá tự động, mặc định sau 30 ngày. Đổi số ngày trong **Cài đặt**.
+
+## Bảo mật
+
+- Dữ liệu nằm trên máy của bạn. Nên dùng DrayPulse trong LAN hoặc qua VPN, không mở cổng web ra Internet.
+- Mật khẩu router, community và token được mã hoá AES-256-GCM, không bao giờ trả về giao diện. Mật khẩu đăng nhập được băm bằng PBKDF2-SHA256.
+- DrayPulse chỉ gửi tới router các lệnh **xem** trong danh sách cố định. Riêng tính năng chặn client có danh sách lệnh ghi riêng và chỉ hoạt động khi bạn bật.
+- Khoá SSH của router được lưu ở lần kết nối đầu. Nếu khoá đổi, DrayPulse cảnh báo và không gửi mật khẩu cho tới khi bạn chấp nhận khoá mới.
 
 ## Phát triển
 
+Viết bằng Go. Giao diện là HTML, CSS và JavaScript thuần trong `internal/app/web`, được nhúng vào file chạy nên không cần bước build riêng.
+
+```bash
+go run . -demo -data ./data
+```
+
 ```bash
 go test -race ./...
-go run . -demo -data ./data -listen :8080
 ```
 
 ```bash
-VERSION=0.1.0 ./scripts/build.sh
+VERSION=0.9.0 ./scripts/build.sh
 ```
 
-Lệnh build tạo các gói cho mọi nền tảng trong `dist/`. Giao diện là HTML/CSS/JS thuần trong `internal/app/web`, được nhúng vào file chạy, không cần bước build.
+Lệnh cuối tạo gói cho mọi nền tảng trong `dist/`. Khi đẩy tag `v*`, CI tự tạo gói phát hành và image Docker. Định dạng dữ liệu của DrayOS và nguồn tham khảo nằm trong [docs/DRAYTEK-NGUON.md](docs/DRAYTEK-NGUON.md).
+
+## Giấy phép
+
+[MIT](LICENSE). DrayPulse là dự án độc lập, không thuộc DrayTek.
