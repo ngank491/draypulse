@@ -237,6 +237,8 @@ function shell() {
       h('button', { class: 'sm', onclick: async () => { await api('POST', '/api/logout').catch(() => { }); me = null; showAuth(); } }, 'Đăng xuất'))));
   const main = h('main');
   fill($('#app'), top, main);
+  const on = nav.querySelector('.on');
+  if (on) nav.scrollLeft = on.offsetLeft - (nav.clientWidth - on.offsetWidth) / 2; // narrow screens
   return main;
 }
 

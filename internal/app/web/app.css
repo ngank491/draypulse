@@ -254,7 +254,10 @@ label.cb { display: flex; gap: 8px; align-items: center; font-size: 13.5px; curs
 .map .node.drag:active { cursor: grabbing; }
 
 @media (max-width: 720px) {
-  .top-in { gap: 10px; }
+  .top-in { gap: 4px 10px; flex-wrap: wrap; height: auto; padding-top: 8px; }
+  .nav { order: 3; flex: 1 0 100%; padding-bottom: 4px; } /* the menu gets its own row */
+  .user { margin-left: auto; }
+  .tc-legend th, .tc-legend td { padding: 2px 5px; }
   .user .long { display: none; }
   .user .short { display: grid; }
   .search { max-width: none; }
