@@ -471,3 +471,37 @@ func TestDashIsNoName(t *testing.T) {
 		t.Fatalf("events:\n%s", all)
 	}
 }
+
+// A Vigor 3912 over SSH removes the page prompt with "\b \b" for each of its
+// characters and prints the next row on the same line, often all in one
+// packet and without waiting for the key.
+func TestPagePromptErased(t *testing.T) {
+	const p = "--- MORE ---   ['q': Quit, 'Enter': New Lines, 'Space Bar': Next Page] --- "
+	row := func(i int) string {
+		return fmt.Sprintf("[X]LAN%-3d 192.168.%d.1    255.255.255.0   V    192.168.%d.10   100  192.168.%d.1   \n\r", i, i, i, i)
+	}
+	erase := strings.Repeat("\b \b", len(p))
+	head := "show lan\r\nThe LAN settings:\n\r" + row(1) + row(2)
+	tail := row(3) + row(4) + "\n\rVigor3912> "
+	check := func(in [][]byte) {
+		t.Helper()
+		cc, _ := scripted(in)
+		_, text, err := cc.expect(context.Background(), time.Minute, testPrompt)
+		if rows := parseShowLan(text); err != nil || len(rows) != 4 || rows[2]["name"] != "LAN3" || rows[2]["gateway"] != "192.168.3.1" || strings.Contains(text, "MORE") {
+			t.Fatalf("%q\n%q %v", in, text, err)
+		}
+	}
+	all := head + "\n\r" + p + erase + tail
+	for cut := range len(all) { // in two packets, cut anywhere
+		check([][]byte{[]byte(all[:cut]), []byte(all[cut:])})
+	}
+	r := rand.New(rand.NewSource(4))
+	for range 2000 {
+		check(pieces(r, all, []int{3, 30, 200}[r.Intn(3)]))
+	}
+	for in, want := range map[string]string{"abc\b \b": "ab ", "abc\bd": "abd", "\b\bx": "x", "máy\b\bay": "may", "a\x00b": "ab"} {
+		if got := cleanCLI(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

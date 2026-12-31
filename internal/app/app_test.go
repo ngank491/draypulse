@@ -83,7 +83,11 @@ func TestPasswordAndBox(t *testing.T) {
 	if out, err := box.Open(sealed); err != nil || out != "secret" {
 		t.Fatal("box roundtrip", err)
 	}
-	if _, err := box.Open(sealed[:len(sealed)-2] + "AA"); err == nil {
+	i, other := len(sealed)-5, "A"
+	if sealed[i] == 'A' {
+		other = "B"
+	}
+	if _, err := box.Open(sealed[:i] + other + sealed[i+1:]); err == nil {
 		t.Fatal("tampered ciphertext must fail")
 	}
 }

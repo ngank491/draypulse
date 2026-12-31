@@ -560,14 +560,33 @@ func cleanCLI(s string) string {
 		if k := strings.LastIndex(strings.TrimRight(line, "\r"), "\r"); k >= 0 {
 			line = line[k+1:]
 		}
-		b.WriteString(strings.TrimRight(line, "\r"))
+		b.WriteString(backspaces(strings.ReplaceAll(strings.TrimRight(line, "\r"), "\x00", "")))
 	}
-	return strings.Map(func(r rune) rune {
-		if r == '\b' || r == 0 {
-			return -1
+	return b.String()
+}
+
+// backspaces shows a line as a terminal does: \b moves back and the next
+// character replaces what is there. DrayOS takes its page prompt away with
+// "\b \b" for each character and prints the next row in its place.
+func backspaces(line string) string {
+	if !strings.Contains(line, "\b") {
+		return line
+	}
+	var out []rune
+	at := 0
+	for _, r := range line {
+		switch {
+		case r == '\b':
+			at = max(at-1, 0)
+			continue
+		case at < len(out):
+			out[at] = r
+		default:
+			out = append(out, r)
 		}
-		return r
-	}, b.String())
+		at++
+	}
+	return string(out)
 }
 
 var (
