@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -113,6 +116,9 @@ func (h *Hub) blockDevice(ctx context.Context, routerID int64, mac, ip, name, ho
 	if sf.macs[mac] {
 		return nil, errProtected(mac)
 	}
+	if ownMACs()[mac] {
+		return nil, errOwnHost
+	}
 	rs, cfg, err := h.blockPrep(routerID)
 	if err != nil {
 		return nil, err
@@ -200,8 +206,13 @@ func (h *Hub) BlockClient(ctx context.Context, routerID int64, ip, mac, name, no
 	if m := normMAC(mac); m != "" && sf.macs[m] {
 		return nil, errProtected(m)
 	}
-	if err := sf.checkIP(ip, h.currentObs(rs)); err != nil {
+	ob := h.currentObs(rs)
+	if err := sf.checkIP(ip, ob); err != nil {
 		return nil, err
+	}
+	own := ownMACs()
+	if own[normMAC(mac)] || slices.ContainsFunc(ob.ipMACs[ip], func(m string) bool { return own[m] }) {
+		return nil, errOwnHost
 	}
 	rs.blockMu.Lock()
 	defer rs.blockMu.Unlock()
@@ -437,8 +448,14 @@ func (h *Hub) migrateLegacy(ctx context.Context, rs *RState, routerID int64, now
 	if err != nil {
 		return
 	}
-	n := h.legacyBindCleanup(o, rs, legacy)
+	n, err := h.legacyBindCleanup(o, rs, legacy)
 	done()
+	if err != nil {
+		// the entries are still on the router: the rows stay, the next
+		// comparison tries again
+		log.Printf("router %d: chưa xoá được mục Bind IP to MAC cũ: %v", routerID, err)
+		return
+	}
 	for _, b := range legacy {
 		h.st.DeleteBlock(routerID, b.IP)
 	}
@@ -552,10 +569,18 @@ func (h *Hub) UnblockAll(ctx context.Context, routerID int64, by string) (int, e
 		return 0, err
 	}
 	defer done()
+	// first, so that a failure leaves everything blocked and listed
+	legacy, lerr := h.legacyBindCleanup(o, rs, blocks)
+	if lerr != nil {
+		for _, b := range blocks {
+			if b.MAC != "" {
+				return 0, fmt.Errorf("chưa xoá được mục Bind IP to MAC cũ của DrayPulse trên router, hãy thử lại: %w", lerr)
+			}
+		}
+	}
 	if _, err := h.fwApply(o, routerID, nil); err != nil {
 		return 0, err
 	}
-	legacy := h.legacyBindCleanup(o, rs, blocks)
 	if err := h.st.DeleteAllBlocks(routerID); err != nil {
 		return 0, err
 	}
@@ -576,6 +601,9 @@ func (h *Hub) UnblockAll(ctx context.Context, routerID int64, by string) (int, e
 	msg := fmt.Sprintf("Đã bỏ chặn TẤT CẢ: %d thiết bị/IP – bởi %s", n, by)
 	if legacy > 0 {
 		msg += fmt.Sprintf("; xoá %d mục Bind IP to MAC cũ của DrayPulse", legacy)
+	}
+	if lerr != nil {
+		msg += fmt.Sprintf("; chưa kiểm tra được bảng Bind IP to MAC (%v)", lerr)
 	}
 	var eff effects
 	eff.add(nowMs(), "warning", "✅", msg, true)
@@ -605,11 +633,14 @@ func (h *Hub) ReleaseRouter(ctx context.Context, routerID int64, by string) erro
 }
 
 // legacyBindCleanup removes Bind IP to MAC entries of DrayPulse 0.4–0.6 and
-// their ARP lines; best effort (firmware without the command is fine).
-func (h *Hub) legacyBindCleanup(o *bindOps, rs *RState, blocks []Block) int {
+// their ARP lines. Firmware without the command has none: no error.
+func (h *Hub) legacyBindCleanup(o *bindOps, rs *RState, blocks []Block) (int, error) {
 	st, err := o.show()
+	if reNoCommand.MatchString(st.Raw) {
+		return 0, nil
+	}
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	var del []string
 	for _, e := range st.Entries {
@@ -624,9 +655,9 @@ func (h *Hub) legacyBindCleanup(o *bindOps, rs *RState, blocks []Block) int {
 	}
 	if len(del) > 0 {
 		if err := h.bindTx(o, rs, nil, del); err != nil {
-			return 0
+			return 0, err
 		}
-		return len(del)
+		return len(del), nil
 	}
 	rs.mu.RLock()
 	wasOurs := rs.cfg.Opts.Block.TurnedOn
@@ -636,5 +667,7 @@ func (h *Hub) legacyBindCleanup(o *bindOps, rs *RState, blocks []Block) int {
 			h.saveTurnedOn(rs, false)
 		}
 	}
-	return 0
+	return 0, nil
 }
+
+var reNoCommand = regexp.MustCompile(`(?i)unknown command|command not found|invalid command|unrecognized command`)

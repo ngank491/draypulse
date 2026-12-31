@@ -79,6 +79,9 @@ func syslogEvent(m syslogMsg) (icon, msg string, ok bool) {
 	return "", "", false
 }
 
+// maxUnknown: senders that belong to no router, kept to diagnose missing logs.
+const maxUnknown = 20
+
 // srcStat counts packets from one sender address.
 type srcStat struct {
 	IP     string `json:"ip"`
@@ -232,16 +235,7 @@ func (s *syslogServer) serve(pc net.PacketConn) {
 		id, ok := s.routerFor(ip, m.Host)
 		s.mu.Lock()
 		if !ok {
-			u := s.unknown[ip]
-			if u == nil {
-				if len(s.unknown) >= 20 {
-					s.mu.Unlock()
-					continue
-				}
-				u = &srcStat{IP: ip}
-				s.unknown[ip] = u
-			}
-			u.Count, u.LastAt, u.Host, u.Sample = u.Count+1, now, m.Host, truncateUTF8(m.Text, 160)
+			s.noteUnknown(ip, m, now)
 			s.mu.Unlock()
 			continue
 		}
@@ -255,6 +249,27 @@ func (s *syslogServer) serve(pc net.PacketConn) {
 		s.mu.Unlock()
 		s.h.observeSyslog(id, m, now, s)
 	}
+}
+
+// noteUnknown counts a sender that belongs to no router. When the list is full
+// the one silent for longest goes: the newest matters, a router just set up.
+// Caller holds s.mu.
+func (s *syslogServer) noteUnknown(ip string, m syslogMsg, now int64) {
+	u := s.unknown[ip]
+	if u == nil {
+		if len(s.unknown) >= maxUnknown {
+			oldest := ""
+			for k, x := range s.unknown {
+				if oldest == "" || x.LastAt < s.unknown[oldest].LastAt {
+					oldest = k
+				}
+			}
+			delete(s.unknown, oldest)
+		}
+		u = &srcStat{IP: ip}
+		s.unknown[ip] = u
+	}
+	u.Count, u.LastAt, u.Host, u.Sample = u.Count+1, now, m.Host, truncateUTF8(m.Text, 160)
 }
 
 // SyslogStatus is what the Syslog tab shows to diagnose missing logs.

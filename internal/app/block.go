@@ -292,6 +292,22 @@ func (o *bindOps) setOn(on bool) error {
 	return nil
 }
 
+var errOwnHost = errors.New("đây là máy đang chạy DrayPulse: chặn sẽ mất kết nối giám sát")
+
+// ownMACs are the addresses of this host's network interfaces: a block by MAC
+// must be refused also while no IP of the device is known. (A container only
+// sees its own.) Replaced in tests.
+var ownMACs = func() map[string]bool {
+	out := map[string]bool{}
+	ifs, _ := net.Interfaces()
+	for _, x := range ifs {
+		if m := normMAC(x.HardwareAddr.String()); m != "" && m != zeroMAC {
+			out[m] = true
+		}
+	}
+	return out
+}
+
 // checkBlockTarget refuses addresses whose blocking would cut off the network:
 // the router itself, gateways, DrayPulse's own host, or anything outside the LAN.
 func (h *Hub) checkBlockTarget(rs *RState, ip string) error {
@@ -324,7 +340,7 @@ func (h *Hub) checkBlockTarget(rs *RState, ip string) error {
 	if addrs, err := net.InterfaceAddrs(); err == nil {
 		for _, x := range addrs {
 			if n, ok := x.(*net.IPNet); ok && n.IP.String() == ip {
-				return errors.New("đây là máy đang chạy DrayPulse: chặn sẽ mất kết nối giám sát")
+				return errOwnHost
 			}
 		}
 	}

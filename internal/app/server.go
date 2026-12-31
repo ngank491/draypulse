@@ -343,13 +343,42 @@ func (s *Server) authed(admin bool, h func(http.ResponseWriter, *http.Request, *
 			serverErr(w, err)
 			return
 		}
+		change := r.Method != http.MethodGet && r.Method != http.MethodHead
 		if admin && !u.Admin() {
+			if change {
+				s.accessLog(r, u.Username, "bị từ chối: "+r.Method+" "+strconv.Quote(r.URL.Path))
+			}
 			errJSON(w, 403, "chỉ quản trị viên được làm thao tác này")
+			return
+		}
+		if change || r.URL.Path == "/api/admin/backup" { // the backup holds the stored passwords
+			sw := &statusWriter{ResponseWriter: w, status: 200}
+			h(sw, r, u)
+			s.accessLog(r, u.Username, fmt.Sprintf("%s %q → %d", r.Method, r.URL.Path, sw.status))
 			return
 		}
 		h(w, r, u)
 	}
 }
+
+// accessLog notes who logged in or changed something, and from where. The
+// content of a request is never logged: it may hold passwords.
+func (s *Server) accessLog(r *http.Request, user, what string) {
+	log.Printf("truy cập: %s từ %s: %s", user, s.clientIP(r), what)
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// Unwrap is for http.ResponseController (deadlines, flushing).
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u *User) error {
 	token := randomToken(32)
@@ -392,6 +421,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.setupCode == "" || !equalHash(strings.ToUpper(strings.TrimSpace(in.Code)), s.setupCode) {
 		s.lim.done(key, limUser, limFailed)
+		s.accessLog(r, "chưa có tài khoản", "mã khởi tạo SAI")
 		errJSON(w, 403, "mã khởi tạo không đúng (xem cửa sổ/log của DrayPulse)")
 		return
 	}
@@ -456,6 +486,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		s.lim.done(key, limUser, limFailed)
 		s.lim.done(addrKey, limAddr, limFailed)
+		// an unknown name is not logged: people type passwords in the wrong box
+		who := "tên không có trong hệ thống"
+		if err == nil {
+			who = u.Username
+		}
+		s.accessLog(r, who, "đăng nhập SAI")
 		errJSON(w, 401, "sai tên đăng nhập hoặc mật khẩu")
 		return
 	}
@@ -465,11 +501,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		serverErr(w, err)
 		return
 	}
+	s.accessLog(r, u.Username, "đăng nhập")
 	writeJSON(w, 200, s.meData(u))
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName); err == nil {
+		if u, err := s.st.SessionUser(sha256Hex(c.Value)); err == nil {
+			s.accessLog(r, u.Username, "đăng xuất")
+		}
 		s.st.DeleteSession(sha256Hex(c.Value))
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1})

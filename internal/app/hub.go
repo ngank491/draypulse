@@ -121,6 +121,7 @@ type RState struct {
 	PoolFull  map[string]bool        // DHCP pools currently reported as nearly full
 	Version   string                 // last firmware version seen
 	Uptime    float64                // last uptime seen (reboot detection)
+	seenMono  time.Time              // when Uptime was read, on the clock nobody can set
 	Clients   map[string]*Client     // by MAC
 
 	aliases      map[string]string
@@ -221,6 +222,22 @@ func (rs *RState) snapshotLocked() []byte {
 	b, _ := json.Marshal(persisted{rs.Conn, rs.LastSeen, rs.LastErr, rs.Identity, rs.Resource, rs.Ifaces, rs.Sections, rs.SectionAt, rs.Probes, rs.WANs,
 		rs.IfLinks, rs.WanIPs, rs.PoolFull, rs.Version, rs.Uptime})
 	return b
+}
+
+// setMonitors must be called with rs.mu held. A device given another address
+// starts from "unknown": the state belongs to the old address.
+func (rs *RState) setMonitors(mons []Monitor) {
+	old := map[int64]string{}
+	for _, m := range rs.monitors {
+		old[m.ID] = m.IP
+	}
+	for _, m := range mons {
+		if ip, ok := old[m.ID]; ok && ip != m.IP && rs.Probes[m.ID] != nil {
+			delete(rs.Probes, m.ID)
+			rs.dirty = true
+		}
+	}
+	rs.monitors = mons
 }
 
 // prune drops state for monitors/WANs that are no longer configured.
@@ -481,7 +498,8 @@ func (h *Hub) Reload(id int64) error {
 	h.stopLoop(rs)
 	rs.mu.Lock()
 	modeChanged := rs.cfg.Mode != r.Mode || rs.cfg.Host != r.Host
-	rs.cfg, rs.monitors = *r, mons
+	rs.cfg = *r
+	rs.setMonitors(mons)
 	if modeChanged {
 		rs.Conn, rs.LastSeen, rs.LastErr = *newProbe(), 0, ""
 		rs.prevAt = 0
@@ -522,7 +540,7 @@ func (h *Hub) ReloadMonitors(routerID int64) error {
 		return err
 	}
 	rs.mu.Lock()
-	rs.monitors = mons
+	rs.setMonitors(mons)
 	rs.prune()
 	rs.mu.Unlock()
 	return nil
@@ -609,7 +627,9 @@ func (h *Hub) newSource(r *Router) (*draytekSource, error) {
 
 func (h *Hub) runPull(ctx context.Context, rs *RState, src Source, intervalS int) {
 	interval := time.Duration(clampInt(intervalS, 5, 300)) * time.Second
-	var lastSlow, lastProbe time.Time
+	var lastSlow time.Time
+	probes := &probeRun{}
+	defer probes.wg.Wait() // before the source is closed
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	// blocked devices are followed every 15 s even with a longer poll
@@ -617,7 +637,7 @@ func (h *Hub) runPull(ctx context.Context, rs *RState, src Source, intervalS int
 	ft := time.NewTicker(15 * time.Second)
 	defer ft.Stop()
 	for {
-		h.pollOnce(ctx, rs, src, &lastSlow, &lastProbe)
+		h.pollOnce(ctx, rs, src, &lastSlow, probes)
 	wait:
 		for {
 			select {
@@ -634,7 +654,7 @@ func (h *Hub) runPull(ctx context.Context, rs *RState, src Source, intervalS int
 	}
 }
 
-func (h *Hub) pollOnce(ctx context.Context, rs *RState, src Source, lastSlow, lastProbe *time.Time) {
+func (h *Hub) pollOnce(ctx context.Context, rs *RState, src Source, lastSlow *time.Time, probes *probeRun) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("router %d: lỗi không mong đợi: %v", rs.id, r)
@@ -683,39 +703,79 @@ func (h *Hub) pollOnce(ctx context.Context, rs *RState, src Source, lastSlow, la
 		}
 	}
 	h.followTick(ctx, rs, src, false)
-	if time.Since(*lastProbe) >= 29*time.Second {
-		*lastProbe = time.Now()
-		h.runProbes(ctx, rs, src)
+	if time.Since(probes.last) >= 29*time.Second {
+		probes.last = time.Now()
+		h.startProbes(ctx, rs, src, probes)
 	}
+}
+
+// probeRun belongs to one poll loop.
+type probeRun struct {
+	last time.Time
+	busy atomic.Bool // the local pings of an earlier round still run
+	wg   sync.WaitGroup
 }
 
 type probeOut struct {
-	res PingResult
-	err error
+	addr string // what was pinged, "" = not checked
+	res  PingResult
+	err  error
 }
 
-func (h *Hub) runProbes(ctx context.Context, rs *RState, src Source) {
-	type job struct {
-		mon         int64
-		wan         string
-		addr, iface string
-	}
-	var jobs []job
+type probeJob struct {
+	mon         int64
+	wan         string
+	addr, iface string
+}
+
+// Pings from this host at the same time. Those sent by the router share its
+// one CLI session.
+const probesLocal, probesRouter = 16, 4
+
+// startProbes pings the devices and the WANs. Pings from this host run beside
+// the loop: many dead devices take a while and must not delay the router's own
+// readings. Those sent by the router keep their turn in the loop, or they
+// would hold the CLI session while the next reading waits for it.
+func (h *Hub) startProbes(ctx context.Context, rs *RState, src Source, run *probeRun) {
+	var local, router []probeJob
 	rs.mu.RLock()
+	viaRouter := rs.cfg.Opts.CLI != "" && rs.cfg.Opts.PingFrom == "router"
 	for _, m := range rs.monitors {
-		if m.Pingable() {
-			jobs = append(jobs, job{mon: m.ID, addr: m.IP})
+		if !m.Pingable() {
+			continue
+		}
+		if j := (probeJob{mon: m.ID, addr: m.IP}); viaRouter {
+			router = append(router, j)
+		} else {
+			local = append(local, j)
 		}
 	}
 	for _, w := range rs.cfg.WANs {
-		jobs = append(jobs, job{wan: w.Iface, addr: rs.cfg.WANTarget, iface: w.Iface})
+		router = append(router, probeJob{wan: w.Iface, addr: rs.cfg.WANTarget, iface: w.Iface})
 	}
 	rs.mu.RUnlock()
+	if len(local) > 0 && run.busy.CompareAndSwap(false, true) {
+		run.wg.Add(1)
+		go func() {
+			defer run.wg.Done()
+			defer run.busy.Store(false)
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("router %d: lỗi không mong đợi khi ping: %v", rs.id, r)
+				}
+			}()
+			h.runProbes(ctx, rs, src, local, probesLocal)
+		}()
+	}
+	h.runProbes(ctx, rs, src, router, probesRouter)
+}
+
+func (h *Hub) runProbes(ctx context.Context, rs *RState, src Source, jobs []probeJob, parallel int) {
 	if len(jobs) == 0 {
 		return
 	}
 	out := make([]probeOut, len(jobs))
-	sem := make(chan struct{}, 4)
+	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	for i, j := range jobs {
 		wg.Add(1)
@@ -726,7 +786,7 @@ func (h *Hub) runProbes(ctx context.Context, rs *RState, src Source) {
 			pctx, c := context.WithTimeout(ctx, 45*time.Second)
 			defer c()
 			res, err := src.Ping(pctx, j.addr, j.iface)
-			out[i] = probeOut{res, err}
+			out[i] = probeOut{j.addr, res, err}
 		}()
 	}
 	wg.Wait()
@@ -894,7 +954,7 @@ func (h *Hub) observeProbes(rs *RState, mons map[int64]probeOut, wans map[string
 	rs.mu.Lock()
 	for id, o := range mons {
 		m := rs.monitor(id)
-		if m == nil || !m.Pingable() {
+		if m == nil || !m.Pingable() || o.addr != "" && o.addr != m.IP { // changed while the ping ran
 			continue
 		}
 		p := rs.probe(id)
@@ -921,7 +981,7 @@ func (h *Hub) observeProbes(rs *RState, mons map[int64]probeOut, wans map[string
 		for _, w := range rs.cfg.WANs {
 			known = known || w.Iface == iface
 		}
-		if !known {
+		if !known || o.addr != "" && o.addr != rs.cfg.WANTarget {
 			continue
 		}
 		ws := rs.wan(iface)

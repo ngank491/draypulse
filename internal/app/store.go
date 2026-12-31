@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -210,6 +211,9 @@ func OpenStore(path string) (*Store, error) {
 	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("mở database: %w", err)
+	}
+	for _, x := range []string{"", "-wal", "-shm"} { // sessions and settings: not for other users of the host
+		os.Chmod(path+x, 0o600)
 	}
 	s := &Store{db}
 	if err := s.migrate(); err != nil {
