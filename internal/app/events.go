@@ -3,6 +3,7 @@ package app
 import (
 	"net/netip"
 	"strings"
+	"time"
 )
 
 // Extra router events. All functions here run with rs.mu held.
@@ -22,6 +23,8 @@ func (h *Hub) lifecycleEvents(rs *RState, eff *effects, res Row, uptime float64,
 			if uptime+120 < expected {
 				eff.add(now, "warning", "🔄", "Router vừa khởi động lại (đã chạy "+humanDur(int64(uptime*1000))+")", true)
 				rs.dirty = true
+				rs.blockRecheck.Store(true) // compare the blocks right away
+				rs.lastReconcile = time.Time{}
 			}
 		}
 		if ver != "" && rs.Version != "" && ver != rs.Version {

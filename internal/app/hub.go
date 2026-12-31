@@ -136,12 +136,15 @@ type RState struct {
 	stop context.CancelFunc
 	done chan struct{}
 
-	src        Source      // the running reader (CLI session reused for blocking)
-	blockMu    sync.Mutex  // one block/unblock at a time per router
-	hasBlocks  atomic.Bool // devices are blocked: follow their IPs every 15 s
-	flows      []flowRec   // recent firewall connections from syslog (memory only)
-	lastFollow time.Time   // only touched by the poll loop
-	followWake chan struct{}
+	src       Source      // the running reader (CLI session reused for blocking)
+	blockMu   sync.Mutex  // one block/unblock at a time per router
+	hasBlocks atomic.Bool // devices are blocked: follow their IPs every 15 s
+	// compare with the router once even when nothing is blocked: it (or
+	// DrayPulse) restarted and may have old blocks in its saved configuration
+	blockRecheck atomic.Bool
+	flows        []flowRec // recent firewall connections from syslog (memory only)
+	lastFollow   time.Time // only touched by the poll loop
+	followWake   chan struct{}
 	// guarded by blockMu:
 	autoAdds         map[string][]int64 // per blocked MAC: times of automatic blocks in the last hour
 	limitNoted       map[string]int64   // per MAC: last "changes IP too often" event
@@ -428,6 +431,7 @@ func (h *Hub) load(r *Router, onStart bool) error {
 		return err
 	}
 	h.refreshHasBlocks(rs, r.ID)
+	rs.blockRecheck.Store(true)
 	h.mu.Lock()
 	h.rs[r.ID] = rs
 	h.mu.Unlock()
@@ -487,6 +491,24 @@ func (h *Hub) Reload(id int64) error {
 	rs.mu.Unlock()
 	h.startLoop(rs)
 	return nil
+}
+
+// ReloadLayout takes over saved map positions; the poll loop keeps running.
+func (h *Hub) ReloadLayout(routerID int64) error {
+	rs := h.get(routerID)
+	if rs == nil {
+		return nil
+	}
+	h.ctl.Lock()
+	defer h.ctl.Unlock()
+	r, err := h.st.GetRouter(routerID)
+	if err != nil {
+		return err
+	}
+	rs.mu.Lock()
+	rs.cfg.MapX, rs.cfg.MapY = r.MapX, r.MapY
+	rs.mu.Unlock()
+	return h.ReloadMonitors(routerID)
 }
 
 // ReloadMonitors refreshes only the ping targets (no reconnect).
