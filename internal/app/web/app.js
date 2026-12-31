@@ -20,12 +20,16 @@ function setAttrs(el, attrs) {
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
     if (k === 'class') el.setAttribute('class', v);
-    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
-    else if (k === 'value') el.value = v;
-    else if (k === 'checked') el.checked = !!v;
-    else if (k === 'selected') el.selected = !!v;
+    else if (k === 'key') el._key = String(v);
+    else if (k.startsWith('on') && typeof v === 'function') listen(el, k.slice(2), v);
+    else if (k === 'value' || k === 'checked' || k === 'selected') { el[k] = k === 'value' ? v : !!v; (el._set = el._set || {})[k] = el[k]; }
     else el.setAttribute(k, v === true ? '' : v);
   }
+}
+function listen(el, type, fn) {
+  const on = el._on || (el._on = {});
+  if (!(type in on)) el.addEventListener(type, e => on[type] && on[type].call(el, e));
+  on[type] = fn;
 }
 function append(el, kids) {
   for (const c of kids.flat(Infinity)) {
@@ -36,6 +40,47 @@ function append(el, kids) {
 const $ = (sel, el = document) => el.querySelector(sel);
 const clear = el => { while (el.firstChild) el.removeChild(el.firstChild); return el; };
 const fill = (el, ...kids) => { clear(el); append(el, kids); return el; };
+
+// patch() shows new content like fill(), but changes only what differs, so the
+// periodic refresh keeps the selected text, the focus and a click in progress.
+// Rows and cards carry a key: an element never turns into another item's.
+// Content built by code that keeps references to its elements must use fill().
+function patch(el, ...kids) {
+  const next = document.createDocumentFragment(), focus = document.activeElement;
+  append(next, kids);
+  patchKids(el, next);
+  if (focus && focus !== document.activeElement && el.contains(focus)) focus.focus({ preventScroll: true }); // its row moved
+  return el;
+}
+function patchKids(el, next) {
+  const keyed = new Map(), plain = [], keep = new Set();
+  for (const o of el.childNodes) o._key != null ? keyed.set(o._key, o) : plain.push(o);
+  let i = 0;
+  const list = [...next.childNodes].map(n => {
+    const o = n._key != null ? keyed.get(n._key) : plain[i++];
+    if (!o || keep.has(o) || o.nodeName !== n.nodeName || o.type !== n.type) return n;
+    keep.add(o); patchNode(o, n);
+    return o;
+  });
+  for (const o of [...el.childNodes]) if (!keep.has(o)) o.remove();
+  let at = el.firstChild;
+  for (const n of list) {
+    if (at && n !== at && at.nextSibling === n) { const x = at; at = n; el.append(x); } // one item went down: move it, not all the others
+    if (n === at) at = at.nextSibling; else el.insertBefore(n, at);
+  }
+}
+function patchNode(o, n) {
+  if (o.nodeType !== 1) { if (o.data !== n.data) o.data = n.data; return; }
+  const own = a => a === 'style' || (a === 'open' && o.nodeName === 'DETAILS') || (a === 'disabled' && o._busy); // not the refresh's business
+  for (const { name, value } of [...n.attributes]) if (!own(name) && o.getAttribute(name) !== value) o.setAttribute(name, value);
+  for (const { name } of [...o.attributes]) if (!own(name) && !n.hasAttribute(name)) o.removeAttribute(name);
+  if (o.style.cssText !== n.style.cssText) o.style.cssText = n.style.cssText;
+  for (const t of Object.keys({ ...o._on, ...n._on })) listen(o, t, (n._on || {})[t]);
+  patchKids(o, n);
+  const was = o._set || {}, now = n._set || {};
+  for (const k in now) if (was[k] !== now[k]) o[k] = now[k]; // what the user chose stays while the data is the same
+  o._set = n._set;
+}
 
 // ---------- API ----------
 async function api(method, path, body) {
@@ -109,6 +154,8 @@ function meterRow(label, v) {
 
 // ---------- sortable / filterable table ----------
 // cols: [{t:'Title', v: row => sortValue, r: row => cell content, num:bool}]
+// Enter or Space on a focused header or row does what a click does
+const onEnter = e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click(); } };
 function table(cols, rows, opts = {}) {
   const st = opts.state || {};
   let list = rows;
@@ -127,10 +174,18 @@ function table(cols, rows, opts = {}) {
   const head = h('tr', null, cols.map((c, i) => h('th', {
     class: (c.num ? 'num ' : '') + (c.v ? 'sort' : ''),
     onclick: c.v ? () => { if (st.sort === i) st.desc = !st.desc; else { st.sort = i; st.desc = !!c.num; } opts.rerender && opts.rerender(); } : null,
+    tabindex: c.v ? '0' : null, onkeydown: c.v ? onEnter : null, 'aria-sort': c.v && st.sort === i ? (st.desc ? 'descending' : 'ascending') : null,
   }, c.t, st.sort === i ? (st.desc ? ' ▾' : ' ▴') : '')));
-  const body = list.length ? list.map(r => h('tr', {
+  const seen = {}, key = (r, i) => {
+    const k = String((opts.key ? opts.key(r) : r.id || r.mac || r.ip || r.name || r.iface) || '#' + i);
+    seen[k] = (seen[k] || 0) + 1;
+    return seen[k] > 1 ? k + ' #' + seen[k] : k;
+  };
+  const body = list.length ? list.map((r, i) => h('tr', {
+    key: key(r, i),
     class: [opts.rowClass ? opts.rowClass(r) : null, opts.onRow ? 'click' : null, opts.selected && opts.selected(r) ? 'sel' : null].filter(Boolean).join(' ') || null,
     onclick: opts.onRow ? e => { if (!e.target.closest('button,a,input,select')) opts.onRow(r); } : null,
+    tabindex: opts.onRow ? '0' : null, onkeydown: opts.onRow ? onEnter : null,
   },
     cols.map(c => h('td', { class: c.num ? 'num' : null }, c.r ? c.r(r) : (c.v(r) ?? '–'))))) :
     h('tr', null, h('td', { colspan: cols.length, class: 'empty' }, opts.empty || 'Không có dữ liệu'));
@@ -142,15 +197,14 @@ function tablePanel(title, key, extra) {
   const state = ui.tables[key] || (ui.tables[key] = { q: '' });
   const body = h('div');
   const count = h('span', { class: 'muted small' });
-  const search = h('input', { class: 'search', type: 'search', placeholder: 'Tìm…', value: state.q, oninput: e => { state.q = e.target.value; panel.redraw(); } });
+  const search = h('input', { class: 'search', type: 'search', placeholder: 'Tìm…', 'aria-label': 'Tìm trong bảng ' + title, value: state.q, oninput: e => { state.q = e.target.value; panel.redraw(); } });
   const el = h('div', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, title), count, h('div', { class: 'grow' }), extra || null, search), body);
   const panel = {
     el, state,
     last: null,
-    draw(cols, rows, opts = {}) { this.last = [cols, rows, opts]; 
-      const x = body.firstChild ? body.firstChild.scrollLeft : 0; // a refresh must not scroll a wide table back
-      fill(body, table(cols, rows, { ...opts, state, rerender: () => this.redraw() }));
-      if (x) body.firstChild.scrollLeft = x;
+    draw(cols, rows, opts = {}) {
+      this.last = [cols, rows, opts];
+      patch(body, table(cols, rows, { ...opts, state, rerender: () => this.redraw() }));
       count.textContent = rows.length ? `(${rows.length})` : '';
     },
     redraw() { if (this.last) this.draw(...this.last); },
@@ -159,9 +213,23 @@ function tablePanel(title, key, extra) {
 }
 
 // ---------- modal ----------
-function modal(title, content, actions) {
-  const bg = h('div', { class: 'modal-bg' });
-  const close = () => { bg.remove(); ui.modal = !!$('.modal-bg'); };
+// Escape, ✕ and a click outside close it, after a question when something was
+// typed. opts: small, onclose.
+function modal(title, content, actions, opts = {}) {
+  const bg = h('div', { class: 'modal-bg' }), opener = document.activeElement, id = 'dlg' + (++modal.n);
+  let dirty = false;
+  const close = () => {
+    if (!bg.isConnected) return;
+    bg.remove(); syncModals();
+    if (opener && opener.isConnected) opener.focus({ preventScroll: true });
+    if (opts.onclose) opts.onclose();
+  };
+  const leave = async () => {
+    if (dirty && !await ask('Bỏ những gì bạn vừa nhập?', 'Bỏ thay đổi', 'danger')) return;
+    close();
+  };
+  bg._close = close;
+  bg._leave = () => { if (!running) leave(); };
   const foot = h('div', { class: 'modal-foot' });
   for (const a of actions || []) foot.append(h('button', { class: a.cls || '', type: a.submit ? 'submit' : 'button', onclick: a.submit ? null : () => a.fn(close) }, a.t));
   // the main action may wait on the router for a while: show it and ignore repeated clicks
@@ -179,28 +247,49 @@ function modal(title, content, actions) {
       if (btn) btn.textContent = label;
     }
   };
-  const form = h('form', { class: 'panel modal', onsubmit: e => { e.preventDefault(); const a = (actions || []).find(x => x.submit); if (a) submit(a); } },
-    h('div', { class: 'panel-h' }, h('h2', { class: 'grow' }, title), h('button', { type: 'button', class: 'link', onclick: close, 'aria-label': 'Đóng' }, '✕')),
+  const form = h('form', { class: 'panel modal' + (opts.small ? ' small-dlg' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': id, tabindex: '-1',
+    oninput: () => { dirty = !opts.small; }, onchange: () => { dirty = !opts.small; }, onsubmit: e => { e.preventDefault(); const a = (actions || []).find(x => x.submit); if (a) submit(a); } },
+    h('div', { class: 'panel-h' }, h('h2', { class: 'grow', id }, title), h('button', { type: 'button', class: 'link close', onclick: leave, 'aria-label': 'Đóng' }, '✕')),
     h('div', { class: 'panel-b' }, content), foot);
-  bg.addEventListener('mousedown', e => { if (e.target === bg) close(); });
+  bg.addEventListener('mousedown', e => { if (e.target === bg) { e.preventDefault(); bg._leave(); } });
   bg.append(form);
   document.body.append(bg);
-  ui.modal = true;
-  const first = form.querySelector('input:not([type=checkbox]),select');
-  if (first) first.focus();
+  syncModals();
+  // a question about something destructive starts on "Huỷ", so Enter does not confirm it
+  const first = opts.small ? foot.querySelector((actions || []).some(a => a.cls === 'danger') ? 'button:not(.danger)' : 'button[type=submit]') : form.querySelector('input:not([type=checkbox]):not(:disabled),select');
+  (first || form).focus();
   return close;
 }
+modal.n = 0;
+// only the top dialog can be reached by mouse or keyboard
+function syncModals() {
+  const all = [...document.querySelectorAll('.modal-bg')];
+  all.forEach((el, i) => { el.inert = i < all.length - 1; });
+  $('#app').inert = ui.modal = all.length > 0;
+}
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
+  const top = [...document.querySelectorAll('.modal-bg')].pop();
+  if (top) { e.preventDefault(); top._leave(); }
+});
 // a dialog belongs to the page that opened it: leaving the page or signing out closes it
 function closeModals() {
-  document.querySelectorAll('.modal-bg').forEach(el => el.remove());
-  ui.modal = false;
+  for (const el of [...document.querySelectorAll('.modal-bg')].reverse()) el._close();
+}
+// ask() replaces confirm(): resolves to true only when the main button is pressed
+function ask(text, ok = 'Đồng ý', cls = 'primary') {
+  return new Promise(done => {
+    let yes = false;
+    modal('Xác nhận', h('p', { class: 'ask' }, text), [{ t: 'Huỷ', fn: c => c() }, { t: ok, cls, submit: true, fn: c => { yes = true; c(); } }],
+      { small: true, onclose: () => done(yes) });
+  });
 }
 const field = (label, input, cls) => h('label', { class: 'f ' + (cls || '') }, label, input);
 const check = (label, input) => h('label', { class: 'cb' }, input, label);
 
 async function busy(btn, fn) {
-  btn.disabled = true;
-  try { return await fn(); } catch (e) { toast(e.message, 'bad'); } finally { btn.disabled = false; }
+  btn.disabled = btn._busy = true; // a refresh in the meantime must not enable it again
+  try { return await fn(); } catch (e) { toast(e.message, 'bad'); } finally { btn.disabled = btn._busy = false; }
 }
 
 // ---------- state & routing ----------
@@ -331,12 +420,8 @@ function overviewPage() {
     },
     load: () => api('GET', '/api/overview'),
     update(d) {
-      clear(grid);
-      if (!d.routers.length) {
-        grid.append(h('div', { class: 'panel panel-b' }, me.role === 'admin' ? ['Chưa có router nào. ', h('a', { href: '#/admin/routers' }, 'Thêm router đầu tiên →')] : 'Bạn chưa được cấp quyền xem router nào.'));
-      }
-      for (const r of d.routers) grid.append(routerCard(r));
-      fill(evBox, eventList(d.events, Object.fromEntries(d.routers.map(r => [r.id, r.name]))));
+      patch(grid, d.routers.length ? d.routers.map(routerCard) : h('div', { class: 'panel panel-b' }, me.role === 'admin' ? ['Chưa có router nào. ', h('a', { href: '#/admin/routers' }, 'Thêm router đầu tiên →')] : 'Bạn chưa được cấp quyền xem router nào.'));
+      patch(evBox, eventList(d.events, Object.fromEntries(d.routers.map(r => [r.id, r.name]))));
     },
   };
 }
@@ -348,7 +433,7 @@ function routerCard(r) {
     const st = !w.configured ? (w.running ? 'up' : w.running === false ? 'down' : '') : (w.link.status === 'down' || w.inet.status === 'down') ? 'down' : w.inet.status === 'up' || (w.link.status === 'up' && w.inet.status === 'unknown') ? 'up' : '';
     return h('span', { class: 'chip ' + st, title: w.iface }, (st === 'down' ? '✕ ' : st === 'up' ? '✓ ' : '') + (w.label || w.iface));
   });
-  return h('a', { class: 'panel rcard ' + (r.status === 'down' ? 'down' : ''), href: `#/r/${r.id}/overview` },
+  return h('a', { key: r.id, class: 'panel rcard ' + (r.status === 'down' ? 'down' : ''), href: `#/r/${r.id}/overview` },
     h('div', { class: 'rc-head' }, h('span', { class: 'dot ' + r.status }), h('b', { class: 'grow' }, r.name), badge(r.status)),
     h('div', { class: 'rc-sub' }, [r.identity, res['board-name'], res.version && 'DrayOS ' + res.version.split(' ')[0]].filter(Boolean).join(' · ') || (r.mode === 'demo' ? 'Router mô phỏng' : '')),
     r.status === 'down' || r.status === 'waiting' ? h('div', { class: 'err-line' }, r.lastErr || (r.status === 'waiting' ? 'Đang chờ dữ liệu đầu tiên…' : 'Không nhận được dữ liệu')) : null,
@@ -362,7 +447,7 @@ function routerCard(r) {
 
 function eventList(events, names) {
   if (!events.length) return h('div', { class: 'empty' }, EV_EMPTY);
-  return h('div', { class: 'tw' }, h('table', null, h('tbody', null, events.map(e => h('tr', null,
+  return h('div', { class: 'tw' }, h('table', null, h('tbody', null, events.map(e => h('tr', { key: e.id },
     h('td', { class: 'nowrap muted small' }, fmtTime(e.at)),
     names ? h('td', { class: 'nowrap' }, h('a', { href: `#/r/${e.routerId}/events` }, names[e.routerId] || '#' + e.routerId)) : null,
     h('td', null, h('span', { class: 'dot ' + (e.level === 'warning' ? 'down' : 'up') }), ' ', e.msg))))));
@@ -371,7 +456,7 @@ function eventList(events, names) {
 // ---------- events page ----------
 const EV_EMPTY = 'Chưa có sự kiện. Sự kiện được ghi khi router mất/có kết nối, WAN hoặc cổng đổi trạng thái, thiết bị theo dõi lỗi, router khởi động lại, IP WAN đổi hoặc có thiết bị mới vào mạng.';
 function eventsPanel(title, key, withRouter) {
-  const levelSel = h('select', { class: 'search' }, h('option', { value: '' }, 'Mọi mức'), h('option', { value: 'warning' }, 'Cảnh báo'), h('option', { value: 'info' }, 'Thông tin'));
+  const levelSel = h('select', { class: 'search', 'aria-label': 'Lọc theo mức' }, h('option', { value: '' }, 'Mọi mức'), h('option', { value: 'warning' }, 'Cảnh báo'), h('option', { value: 'info' }, 'Thông tin'));
   const p = tablePanel(title, key, levelSel);
   let last = null;
   levelSel.addEventListener('change', () => last && p.draw(...last));
@@ -425,7 +510,7 @@ function routerPage(id, tab) {
       view.ifaces = view.ifaces || []; view.monitors = view.monitors || []; view.sections = view.sections || {};
       view.wans = view.wans || []; view.detectedWans = view.detectedWans || []; view.downList = view.downList || []; view.clients = view.clients || [];
       const res = view.resource || {};
-      fill(head, h('div', { class: 'rhead' },
+      patch(head, h('div', { class: 'rhead' },
         h('span', { class: 'dot ' + view.status }), h('h1', null, view.name), badge(view.status),
         h('span', { class: 'muted small' }, [view.identity, res['board-name'], res.version && 'DrayOS ' + res.version, view.conn].filter(Boolean).join(' · ')),
         h('div', { class: 'grow' }),
@@ -435,7 +520,7 @@ function routerPage(id, tab) {
       const down = view.monitorsDown, wanDown = view.wans.filter(w => w.configured && (w.inet.status === 'down' || w.link.status === 'down')).length;
       const counts = { devices: [view.monitorsTotal, down], wan: [view.wans.length, wanDown], clients: [view.clientsTotal, 0], ppp: [(view.sections.ppp_active || []).length, 0],
         vlan: [(view.vlans || []).filter(x => x.enabled).length, 0] };
-      fill(tabsEl, TABS.map(([k, label]) => h('a', { href: `#/r/${id}/${k}`, class: k === tab ? 'on' : null }, label,
+      patch(tabsEl, TABS.map(([k, label]) => h('a', { key: k, href: `#/r/${id}/${k}`, class: k === tab ? 'on' : null }, label,
         k === 'clients' && view.clientsTotal ? h('span', { class: 'n', title: 'đang hoạt động / tổng' }, view.clientsOnline + '/' + view.clientsTotal) :
         counts[k] && counts[k][0] ? h('span', { class: 'n ' + (counts[k][1] ? 'bad' : '') }, counts[k][1] ? counts[k][1] + '/' + counts[k][0] : counts[k][0]) : null)));
       const on = tabsEl.querySelector('.on');
@@ -524,14 +609,14 @@ function tabOverview(id) {
   };
   const loadEvents = async () => {
     lastEv = Date.now();
-    try { fill(evBox, eventList((await api('GET', `/api/events?router=${id}&limit=8`)) || [])); } catch { /* shown again on the next round */ }
+    try { patch(evBox, eventList((await api('GET', `/api/events?router=${id}&limit=8`)) || [])); } catch { /* shown again on the next round */ }
   };
 
   const drawSys = v => {
     const r = v.resource || {}, se = natSession(v);
     const health = (v.sections.health || []).filter(x => /temperature|voltage/.test(x.name)).slice(0, 3);
     const kv = (k, val) => val ? [h('dt', null, k), h('dd', null, val)] : null;
-    fill(sys,
+    patch(sys,
       h('div', { class: 'gauges' }, gauge('CPU', v.cpu), gauge('RAM', v.mem),
         se ? gauge('Session NAT', se.pct, { crit: 85, warn: 70, sub: `${se.cur.toLocaleString('vi')} / ${se.max.toLocaleString('vi')}`, title: se.peak ? 'Cao nhất: ' + se.peak.toLocaleString('vi') : null }) : null),
       h('dl', { class: 'kv' },
@@ -547,12 +632,12 @@ function tabOverview(id) {
     const tile = i => {
       const lan = !!i.short, down = lan ? i.txBps : i.rxBps, up = lan ? i.rxBps : i.txBps, sum = (down || 0) + (up || 0), rated = !lan || lp.counted;
       const sub = i.st !== 'up' ? i.text.toLowerCase() : rated && sum >= 1000 ? fmtBps(sum).replace(/bps$/, 'b/s') : i.clients ? i.clients + ' client' : i.text.toLowerCase();
-      return h('a', { class: `port ${i.st} ${lan ? '' : 'wan'}`, href: `#/r/${id}/ports`,
+      return h('a', { key: i.name, class: `port ${i.st} ${lan ? '' : 'wan'}`, href: `#/r/${id}/ports`,
         title: [i.name + (i.comment ? ' – ' + i.comment : ''), i.text, i.clients ? i.clients + ' client hoạt động' : '', rated ? `Tải xuống ${fmtBps(down)} · Tải lên ${fmtBps(up)}` : 'Router không đếm lưu lượng từng cổng LAN'].filter(Boolean).join('\n') },
         s('svg', { viewBox: '0 0 40 32', 'aria-hidden': 'true' }, s('path', { class: 'jack', d: 'M4,4H36V28H27V24H13V28H4Z' }), s('path', { class: 'pins', d: 'M11,4V10M15,4V10M19,4V10M23,4V10M27,4V10' })),
         h('b', null, i.short || i.name), h('span', { class: 'small' }, i.st === 'idle' ? 'trống' : sub));
     };
-    fill(ports, list.length ? h('div', { class: 'ports' }, list.map(tile)) : h('div', { class: 'empty' }, 'Chưa đọc được danh sách cổng (cần SNMP).'));
+    patch(ports, list.length ? h('div', { class: 'ports' }, list.map(tile)) : h('div', { class: 'empty' }, 'Chưa đọc được danh sách cổng (cần SNMP).'));
   };
 
   const drawWans = v => {
@@ -561,11 +646,11 @@ function tabOverview(id) {
     const top = Math.max(1, ...list.map(w => Math.max(w.rxBps || 0, w.txBps || 0)));
     const rate = (sym, t, val) => { const bar = h('i'); bar.style.width = Math.max(0, (val || 0) * 100 / top) + '%';
       return h('div', { class: 'rate' }, h('div', { class: 'small muted' }, h('i', { class: 'arrow' }, sym), ' ', t), h('div', { class: 'num' }, fmtBps(val)), h('div', { class: 'bar' }, bar)); };
-    fill(wanGrid, list.length ? list.map(w => {
+    patch(wanGrid, list.length ? list.map(w => {
       const x = det.get(w.iface) || {}, st = wanState(w), n = ses.get(w.iface);
       const text = st === 'up' ? (w.configured && w.inet.status === 'up' ? 'Internet thông' : 'Có link') : st === 'down' ? (w.configured && w.link.status !== 'down' ? 'Mất Internet' : 'Mất link') : 'Chưa rõ';
       const kv = (k, val, cls) => val ? h('div', null, h('span', { class: 'muted' }, k), h('span', { class: cls }, val)) : null;
-      return h('a', { class: `panel wan-card ${st} c${colorOf(w.iface)}`, href: `#/r/${id}/wan` },
+      return h('a', { key: w.iface, class: `panel wan-card ${st} c${colorOf(w.iface)}`, href: `#/r/${id}/wan` },
         h('div', { class: 'rc-head' }, h('span', { class: 'dot ' + st }), h('b', { class: 'grow' }, w.label || w.iface, w.label ? h('span', { class: 'muted small' }, ' ' + w.iface) : null), badge(st, text)),
         h('div', { class: 'rates' }, rate('▼', 'Tải xuống', w.rxBps), rate('▲', 'Tải lên', w.txBps)),
         h('div', { class: 'wan-kv' }, kv('Ping', w.inet.rtt > 0 ? w.inet.rtt.toFixed(1) + ' ms' : null), kv('IP', w.publicIp || x.address, 'mono'), kv('Kiểu', x.mode),
@@ -576,10 +661,10 @@ function tabOverview(id) {
   const drawDevs = v => {
     const list = v.monitors.filter(m => m.kind !== 'virtual' && m.enabled), rank = m => m.state?.status === 'down' ? 0 : m.state?.status === 'up' ? 2 : 1;
     const up = list.filter(m => m.state?.status === 'up').length;
-    fill(devs, h('div', { class: 'panel-h' }, h('h2', null, 'Thiết bị theo dõi'), list.length ? badge(up === list.length ? 'up' : list.some(m => !rank(m)) ? 'down' : 'waiting', `${up}/${list.length} hoạt động`) : null, h('div', { class: 'grow' }), h('a', { href: `#/r/${id}/devices` }, 'Chi tiết')),
+    patch(devs, h('div', { class: 'panel-h' }, h('h2', null, 'Thiết bị theo dõi'), list.length ? badge(up === list.length ? 'up' : list.some(m => !rank(m)) ? 'down' : 'waiting', `${up}/${list.length} hoạt động`) : null, h('div', { class: 'grow' }), h('a', { href: `#/r/${id}/devices` }, 'Chi tiết')),
       list.length ? h('div', { class: 'panel-b dev-grid' }, [...list].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, 'vi', { numeric: true })).slice(0, 24).map(m => {
         const st = m.state?.status || 'unknown';
-        return h('div', { class: 'dev ' + st, title: `${m.name} – ${m.ip}\n${ST_TEXT[st] || ''}${m.avail24 != null ? `\nSẵn sàng 24h: ${m.avail24.toFixed(1)}%` : ''}` }, h('span', { class: 'dot ' + st }), h('span', { class: 'dev-n' }, m.name),
+        return h('div', { key: m.id, class: 'dev ' + st, title: `${m.name} – ${m.ip}\n${ST_TEXT[st] || ''}${m.avail24 != null ? `\nSẵn sàng 24h: ${m.avail24.toFixed(1)}%` : ''}` }, h('span', { class: 'dot ' + st }), h('span', { class: 'dev-n' }, m.name),
           h('span', { class: 'muted small nowrap' }, st === 'down' ? since(m.state.since) : m.state?.rtt > 0 ? m.state.rtt.toFixed(0) + ' ms' : ''));
       })) : h('div', { class: 'empty' }, 'Chưa theo dõi thiết bị nào.'),
       list.length > 24 ? h('div', { class: 'hint panel-b' }, `và ${list.length - 24} thiết bị khác`) : null);
@@ -587,12 +672,12 @@ function tabOverview(id) {
 
   const drawNets = v => {
     const lans = (v.lans || []).filter(l => l.enabled), vpn = v.sections.ppp_active;
-    fill(nets, h('div', { class: 'panel-h' }, h('h2', null, 'Mạng nội bộ & VPN')),
+    patch(nets, h('div', { class: 'panel-h' }, h('h2', null, 'Mạng nội bộ & VPN')),
       h('div', { class: 'counts' },
         h('a', { href: `#/r/${id}/clients` }, h('b', null, v.clientsTotal ? v.clientsOnline : '–'), h('span', null, v.clientsTotal ? `client hoạt động / ${v.clientsTotal}` : 'client')),
         h('a', { href: `#/r/${id}/ppp` }, h('b', null, vpn ? vpn.length : '–'), h('span', null, 'VPN đang kết nối')),
         v.blocking ? h('a', { href: `#/r/${id}/clients` }, h('b', null, (v.blocking.devices || []).length + (v.blocking.ips || []).filter(b => !b.mac).length), h('span', null, 'client bị chặn')) : null),
-      lans.length ? h('div', { class: 'tw' }, h('table', null, h('thead', null, h('tr', null, ['Subnet', 'Client', 'DHCP đã cấp'].map(x => h('th', null, x)))), h('tbody', null, lans.map(l => h('tr', null,
+      lans.length ? h('div', { class: 'tw' }, h('table', null, h('thead', null, h('tr', null, ['Subnet', 'Client', 'DHCP đã cấp'].map(x => h('th', null, x)))), h('tbody', null, lans.map(l => h('tr', { key: l.name },
         h('td', null, h('a', { href: `#/r/${id}/vlan` }, h('b', null, l.name)), h('div', { class: 'mono small muted' }, l.network)), h('td', { class: 'nowrap' }, `${l.online}/${l.clients}`), h('td', null, l.dhcp ? poolBar(l.leases, l.poolSize) : h('span', { class: 'muted small' }, 'DHCP tắt'))))))) : null);
   };
 
@@ -616,7 +701,7 @@ function tabOverview(id) {
     update(v) {
       view = v;
       const iss = routerIssues(v);
-      fill(issues, v.status === 'waiting' ? h('div', { class: 'status-line warn' }, h('b', null, 'Đang chờ dữ liệu đầu tiên từ router…')) :
+      patch(issues, v.status === 'waiting' ? h('div', { class: 'status-line warn' }, h('b', null, 'Đang chờ dữ liệu đầu tiên từ router…')) :
         v.status === 'disabled' ? h('div', { class: 'status-line' }, h('b', null, 'Router đang tạm dừng giám sát.')) :
         iss.length ? h('div', { class: 'status-line ' + (iss.some(x => x.lvl === 'down') ? 'down' : 'warn') }, h('b', null, `⚠ ${iss.length} vấn đề cần xem`),
           h('ul', null, iss.slice(0, 8).map(x => h('li', null, x.tab ? h('a', { href: `#/r/${id}/${x.tab}` }, x.text) : x.text)), iss.length > 8 ? h('li', null, `và ${iss.length - 8} vấn đề khác`) : null)) :
@@ -657,7 +742,7 @@ function tabWan(id) {
         { t: 'IP public', v: w => w.publicIp, r: w => h('span', { class: 'mono small' }, w.publicIp || '–') },
         { t: 'Từ lúc', v: w => w.inet.since, r: w => w.configured && w.inet.since ? since(w.inet.since) : '–' },
       ], v.wans, { empty: 'Không phát hiện WAN nào', rowClass: w => w.configured ? null : 'off' });
-      fill(note, v.wans.some(w => !w.configured) ?
+      patch(note, v.wans.some(w => !w.configured) ?
         ['WAN mờ là gợi ý tự phát hiện, chưa được kiểm tra Internet. ', me.role === 'admin' ? h('a', { href: `#/admin/routers?edit=${id}` }, 'Chọn WAN cần theo dõi →') : 'Liên hệ quản trị để bật theo dõi.'] :
         `Internet được kiểm tra bằng ping ${v.wanTarget} qua từng WAN mỗi 30 giây (lệnh “ip ping” trên router khi có Telnet/SSH; nếu không, ping từ máy DrayPulse); báo mất sau 2 lần liên tiếp thất bại.`);
       const sessOf = n => { const r = (v.sections.session || []).find(x => x.name === n); return r ? +r.current : null; };
@@ -732,7 +817,7 @@ function monitorForm(routerId, view, m) {
     } catch (e) { toast(e.message, 'bad'); }
   } }];
   if (!isNew) actions.unshift({ t: 'Xoá', cls: 'danger', fn: async close => {
-    if (!confirm(`Xoá “${m.name}”? Các thiết bị nối với nó sẽ chuyển lên nút cha.`)) return;
+    if (!await ask(`Xoá “${m.name}”? Các thiết bị nối với nó sẽ chuyển lên nút cha.`, 'Xoá', 'danger')) return;
     try { await api('DELETE', `/api/admin/monitors/${m.id}`); close(); refresh(); } catch (e) { toast(e.message, 'bad'); }
   } });
   modal(isNew ? 'Thêm thiết bị' : 'Sửa thiết bị', h('div', { class: 'form' },
@@ -760,7 +845,7 @@ function suggestForm(routerId, view) {
 
 // --- topology tab
 function tabMap(id) {
-  let wrap, svg, saveBtn, view, pos = {}, dirty = false;
+  let wrap, svg, saveBtn, view, pos = {}, dirty = false, centred = false;
   const NW = 170, NH = 50;
   const key = n => n.id === 0 ? 'r' : 'm' + n.id;
 
@@ -816,6 +901,7 @@ function tabMap(id) {
         s('text', { x: 46, y: 22 }, n.name.length > 17 ? n.name.slice(0, 16) + '…' : n.name),
         s('text', { class: 'ip', x: 46, y: 38 }, n.ip || (n.kind === 'virtual' ? 'không ping' : '')));
       if (me.role === 'admin') {
+        g.addEventListener('touchstart', e => e.preventDefault(), { passive: false }); // a finger on a node moves it, elsewhere it pans the map
         g.addEventListener('pointerdown', e => {
           e.preventDefault(); g.setPointerCapture(e.pointerId); ui.drag = true;
           const m = svg.getScreenCTM().inverse();
@@ -835,6 +921,7 @@ function tabMap(id) {
     }
     layoutEdges();
     fill(wrap, svg);
+    if (!centred && wrap.clientWidth) { centred = true; wrap.scrollLeft = (wrap.scrollWidth - wrap.clientWidth) / 2; } // narrow screens: start at the router
   }
 
   return {
@@ -994,7 +1081,7 @@ function blockForm(routerId, c) {
 async function unblock(routerId, b, btn) {
   const dev = !!b.ips; // a device record has its IP list
   const label = b.name || b.host || (dev ? b.mac : b.ip);
-  if (!confirm(dev ? `Bỏ chặn thiết bị ${label}${b.ips.length ? ' (IP ' + b.ips.join(', ') + ')' : ''}?` : `Bỏ chặn IP ${b.ip}?`)) return;
+  if (!await ask(dev ? `Bỏ chặn thiết bị ${label}${b.ips.length ? ' (IP ' + b.ips.join(', ') + ')' : ''}?` : `Bỏ chặn IP ${b.ip}?`, 'Bỏ chặn')) return;
   await busy(btn, async () => {
     await api('DELETE', dev ? `/api/admin/routers/${routerId}/devices/${encodeURIComponent(b.mac)}` : `/api/admin/routers/${routerId}/blocks/${encodeURIComponent(b.ip)}`);
     toast('Đã bỏ chặn', 'ok'); refresh();
@@ -1018,7 +1105,7 @@ function unblockAllForm(routerId, bl) {
 }
 
 async function suggestionAction(routerId, x, accept, btn) {
-  if (accept && !confirm(`Chặn MAC ${x.mac}${x.ip ? ' (IP ' + x.ip + ')' : ''} – mang tên máy “${x.host}” giống thiết bị bị chặn ${x.refMac}?`)) return;
+  if (accept && !await ask(`Chặn MAC ${x.mac}${x.ip ? ' (IP ' + x.ip + ')' : ''} – mang tên máy “${x.host}” giống thiết bị bị chặn ${x.refMac}?`, 'Chặn', 'danger')) return;
   await busy(btn, async () => {
     await api(accept ? 'POST' : 'DELETE', `/api/admin/routers/${routerId}/suggestions/${encodeURIComponent(x.mac)}`);
     toast(accept ? 'Đã chặn ' + x.mac : 'Đã bỏ qua gợi ý', 'ok'); refresh();
@@ -1084,14 +1171,14 @@ function tabClients(id) {
         + (dr.readded.length ? `: đã tạo lại cấu hình chặn cho ${dr.readded.join(', ')} (router đã mất – thường do khởi động lại)` : '')
         + (dr.extra.length ? `; gỡ ${dr.extra.join(', ')} khỏi luật chặn` : '')
         + (dr.error ? ` – lỗi: ${dr.error}` : '')) : null;
-      fill(bnote,
+      patch(bnote,
         !bl.enabled ? h('div', { class: 'err-line' }, 'Chức năng chặn của router này đang TẮT, nhưng các mục dưới đây có thể vẫn còn hiệu lực trên router. Hãy “Bỏ chặn” từng mục hoặc “Bỏ chặn tất cả”, hoặc bật lại chức năng trong Router → Sửa.') : null,
         drLine,
         bl.autoPaused ? h('div', { class: 'err-line' }, `🛑 Tự động chặn đang TẠM DỪNG từ ${fmtTime(bl.autoPausedAt)}: DrayPulse định chặn nhiều thiết bị hơn giới hạn mỗi giờ. IP mới của thiết bị bị chặn sẽ không bị chặn cho tới khi bạn kiểm tra và bấm “Tiếp tục tự động chặn”. `,
           me.role === 'admin' ? h('button', { class: 'sm', onclick: e => busy(e.target, async () => { await api('POST', `/api/admin/routers/${id}/blocks/resume`); toast('Đã tiếp tục tự động chặn', 'ok'); refresh(); }) }, 'Tiếp tục tự động chặn') : null) : null,
         sug.length ? h('div', { class: 'stack' }, h('b', null, `❓ Gợi ý chặn (${sug.length}) – MAC mới mang tên máy của thiết bị bị chặn, chờ bạn xác nhận`),
           h('div', { class: 'tw' }, h('table', null, h('thead', null, h('tr', null, ['MAC mới', 'IP', 'Tên máy', 'Giống thiết bị', 'Thấy lúc', ''].map(x => h('th', null, x)))),
-            h('tbody', null, sug.map(x => h('tr', null, h('td', { class: 'mono' }, x.mac), h('td', { class: 'mono' }, x.ip || '–'), h('td', null, x.host),
+            h('tbody', null, sug.map(x => h('tr', { key: x.mac }, h('td', { class: 'mono' }, x.mac), h('td', { class: 'mono' }, x.ip || '–'), h('td', null, x.host),
               h('td', null, (x.name ? x.name + ' · ' : ''), h('span', { class: 'mono small' }, x.refMac)), h('td', { class: 'small' }, fmtTime(x.at)),
               h('td', null, me.role === 'admin' ? h('div', { class: 'row' },
                 h('button', { class: 'sm danger', onclick: e => suggestionAction(id, x, true, e.target) }, 'Chặn'),
@@ -1204,7 +1291,7 @@ function tabVlan(id) {
         onRow: x => pick({ kind: 'lan', name: x.name }), selected: x => cur && cur.kind === 'lan' && cur.name === x.name });
       draw();
       const on = (v.sections.vlan || [])[0];
-      fill(note, (on && on['vlan-on'] === 'false' ? 'Chức năng VLAN trên router đang TẮT. ' : '') +
+      patch(note, (on && on['vlan-on'] === 'false' ? 'Chức năng VLAN trên router đang TẮT. ' : '') +
         'Bấm vào một VLAN hoặc subnet để xem danh sách client của nó. Đọc mỗi phút qua Telnet/SSH. Cổng xanh/đỏ = có/mất link (SNMP); S1…S4 là SSID Wi-Fi. DrayPulse báo khi VLAN bị bật/tắt hoặc đổi VID/cổng/subnet, và khi DHCP của một subnet dùng ≥ 90% địa chỉ.');
     },
   };
@@ -1261,9 +1348,9 @@ function tabSyslog(id) {
         { t: 'Số lần', num: true, v: x => x.count },
         { t: 'Bị chặn', num: true, v: x => x.blocked, r: x => x.blocked ? h('span', { class: 'bad-text' }, String(x.blocked)) : '0' },
         { t: 'Lần cuối', v: x => x.last, r: x => h('span', { class: 'small' }, fmtTime(x.last)) },
-      ], f.dests, { empty: 'Không có kết nối nào của thiết bị này trong log gần đây.' });
+      ], f.dests, { key: x => [x.dst, x.port, x.proto].join(), empty: 'Không có kết nối nào của thiết bị này trong log gần đây.' });
     }
-    fill(fnote, f.total ? `Thống kê từ ${f.total} kết nối gần nhất trong Firewall log (từ ${fmtTime(f.since)}; giữ tối đa 20.000 dòng, mất khi DrayPulse khởi động lại). Bấm vào một thiết bị để xem nó truy cập IP/cổng nào.` :
+    patch(fnote, f.total ? `Thống kê từ ${f.total} kết nối gần nhất trong Firewall log (từ ${fmtTime(f.since)}; giữ tối đa 20.000 dòng, mất khi DrayPulse khởi động lại). Bấm vào một thiết bị để xem nó truy cập IP/cổng nào.` :
       ['Để thấy thiết bị đang truy cập gì, router cần gửi Firewall log: ', h('b', null, 'Firewall → General Setup / Filter Setup'), ' – bật Syslog cho rule cần theo dõi (ví dụ Default Data Filter, hướng LAN → WAN, Pass Immediately, Syslog: Enable); ',
         h('b', null, 'System Maintenance → SysLog / Mail Alert'), ' – tick Firewall Log. Lưu ý: log rất nhiều dòng, chỉ nên bật cho nhóm IP cần theo dõi (dùng IP Object làm Source IP của rule).']);
   };
@@ -1293,17 +1380,17 @@ function tabSyslog(id) {
     parts.push(h('div', { class: 'small' }, `DrayPulse nghe UDP cổng ${ports || '–'}. Gói được gán cho router này khi gửi từ ${status.host}` +
       (st.extra.length ? ' hoặc ' + st.extra.join(', ') : '') + ', hoặc khi tên trong syslog trùng tên router.'));
     if (st.failed.length) parts.push(h('div', { class: 'err-line' }, 'Không mở được: ' + st.failed.join('; ') + (st.failed.some(f => /:514:/.test(f)) ? ' – cổng 514 cần chạy bằng root hoặc quyền CAP_NET_BIND_SERVICE (bộ cài install.sh đã cấp), nếu không hãy đặt router gửi tới cổng ' + (ports || '5514') + '.' : '')));
-    if (me.role === 'admin' && st.extra.length) parts.push(h('div', { class: 'row small' }, 'Địa chỉ gửi đã gán: ', st.extra.map(ip => h('span', { class: 'chip' }, ip, h('button', { type: 'button', class: 'link', title: 'Bỏ gán', onclick: e => unassign(ip, e.target) }, '✕')))));
+    if (me.role === 'admin' && st.extra.length) parts.push(h('div', { class: 'row small' }, 'Địa chỉ gửi đã gán: ', st.extra.map(ip => h('span', { key: ip, class: 'chip' }, ip, h('button', { type: 'button', class: 'link', title: 'Bỏ gán', onclick: e => unassign(ip, e.target) }, '✕')))));
     if (me.role === 'admin' && st.unknown.length) parts.push(h('div', { class: 'stack' },
       h('b', { class: 'small' }, 'Syslog từ địa chỉ chưa gán cho router nào – nếu là router này, bấm “Gán”:'),
-      h('div', { class: 'tw' }, h('table', null, h('tbody', null, st.unknown.map(u => h('tr', null,
+      h('div', { class: 'tw' }, h('table', null, h('tbody', null, st.unknown.map(u => h('tr', { key: u.ip },
         h('td', { class: 'mono' }, u.ip), h('td', null, u.host || '–'), h('td', { class: 'num' }, u.count + ' gói'), h('td', { class: 'small' }, ago(u.lastAt)),
         h('td', { class: 'mono small' }, u.sample), h('td', null, h('button', { class: 'sm primary', onclick: e => assign(u.ip, e.target) }, 'Gán')))))))));
     if (!got) parts.push(h('div', { class: 'small' }, h('b', null, 'Kiểm tra: '), h('ol', null,
       h('li', null, 'Trên router: System Maintenance → SysLog / Mail Alert → bật Syslog Save to Syslog Server, Server IP = IP máy DrayPulse, Destination Port = ', h('b', null, portList.includes('514') ? '514 (mặc định)' : ports || '514'), '; chọn loại log (Firewall, VPN, User Access, Call, WAN, Router/DSL) rồi bấm OK.'),
       h('li', null, 'Nếu máy DrayPulse bật tường lửa: ', h('code', null, `sudo ufw allow proto udp from <IP-router> to any port ${portList.join(',') || '514'}`)),
       h('li', null, 'Router ở chi nhánh khác gửi qua VPN/Internet sẽ dùng IP khác – địa chỉ đó sẽ hiện trong danh sách “chưa gán” ở trên để bạn bấm “Gán”.'))));
-    fill(diag, h('div', { class: 'box stack' }, parts));
+    patch(diag, h('div', { class: 'box stack' }, parts));
   };
   const render = () => {
     if (!view) return;
@@ -1313,7 +1400,7 @@ function tabSyslog(id) {
       { t: 'Loại', v: x => x.facility, r: x => FAC[x.facility] || x.facility },
       { t: 'Mức', num: true, v: x => +x.severity, r: x => ['emerg', 'alert', 'crit', 'err', 'warning', 'notice', 'info', 'debug'][+x.severity] || x.severity },
       { t: 'Nội dung', v: x => x.message, r: x => h('span', { class: 'mono small' }, x.message) },
-    ], rows, { empty: (view.sections.syslog || []).length ? 'Không có dòng nào thuộc loại này.' : 'Chưa nhận syslog từ router này.', rowClass: x => +x.severity <= 3 ? 'bad' : null });
+    ], rows, { key: x => x.time + x.message, empty: (view.sections.syslog || []).length ? 'Không có dòng nào thuộc loại này.' : 'Chưa nhận syslog từ router này.', rowClass: x => +x.severity <= 3 ? 'bad' : null });
   };
   return {
     mount(el) {
@@ -1467,9 +1554,10 @@ function md(text, opts = {}) {
 function codeBlock(text) {
   const pre = h('pre', { title: 'Bấm để chọn toàn bộ' }, text);
   pre.addEventListener('click', () => { const r = document.createRange(); r.selectNodeContents(pre); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); });
-  const copy = h('button', { type: 'button', class: 'sm copy', onclick: async () => {
+  const copy = h('button', { type: 'button', class: 'sm copy', onclick: async e => {
+    const el = e.target.parentNode.querySelector('pre'); // a redrawn table keeps its elements
     try { await navigator.clipboard.writeText(text); toast('Đã sao chép lệnh', 'ok'); }
-    catch { pre.click(); toast('Đã chọn lệnh – nhấn Ctrl+C để sao chép'); }
+    catch { el.click(); toast('Đã chọn lệnh – nhấn Ctrl+C để sao chép'); }
   } }, 'Sao chép');
   return h('div', { class: 'codewrap' }, copy, pre);
 }
@@ -1515,7 +1603,7 @@ function tabAudit(id) {
       { t: 'Loại', v: f => AREA[f.area] || f.area },
       { t: 'Vấn đề', v: f => f.title + ' ' + f.evidence, r: f => h('div', null, h('b', null, f.title), f.evidence ? h('div', { class: 'muted small' }, f.evidence) : null) },
       { t: 'Cách khắc phục', v: f => f.fix, r: f => h('div', { class: 'fix' }, f.fix, f.commands && f.commands.length ? codeBlock(f.commands.join('\n')) : null) },
-    ], findings, { empty: 'Không phát hiện vấn đề.' });
+    ], findings, { key: f => f.title + f.evidence, empty: 'Không phát hiện vấn đề.' });
     if (fp.state.sort == null) { fp.state.sort = 0; fp.redraw(); }
     parts.push(fp.el);
     if (r.markdown) parts.push(h('details', { class: 'panel', open: r.source === 'ai' }, h('summary', { class: 'panel-h' }, h('h2', null, 'Báo cáo đầy đủ')), h('div', { class: 'panel-b' }, md(r.markdown))));
@@ -1523,7 +1611,7 @@ function tabAudit(id) {
       h('div', { class: 'panel-b' }, h('ul', null, r.ruleFindings.map(f => h('li', null, badge(SEV[f.severity][0], SEV[f.severity][1]), ' ', f.title))))));
     if (r.steps && r.steps.length) parts.push(h('p', { class: 'hint' }, 'Trợ lý AI đã xem: ' + r.steps.join(' · ') + '. Dữ liệu được đọc một lần ở chế độ chỉ đọc; mật khẩu và khoá không được gửi đi.'));
     if (me.role === 'admin') parts.push(h('div', null, h('button', { class: 'sm danger', onclick: async () => {
-      if (!confirm('Xoá báo cáo này?')) return;
+      if (!await ask('Xoá báo cáo này?', 'Xoá', 'danger')) return;
       await api('DELETE', `/api/admin/audits/${r.id}`).catch(e => toast(e.message, 'bad'));
       cur = null; loadedId = 0; lastList = 0; refresh();
     } }, 'Xoá báo cáo')));
@@ -1533,7 +1621,7 @@ function tabAudit(id) {
     mount(el) {
       head = h('div', { class: 'row' });
       body = h('div', { class: 'stack' });
-      histSel = h('select', { class: 'search', onchange: e => e.target.value && showReport(+e.target.value) });
+      histSel = h('select', { class: 'search', 'aria-label': 'Báo cáo đã lưu', onchange: e => e.target.value && showReport(+e.target.value) });
       provSel = me.role === 'admin' ? h('select', { class: 'search hidden', title: 'Tài khoản AI dùng cho lần kiểm tra này' }) : null;
       runBtn = me.role === 'admin' ? h('button', { class: 'primary', onclick: e => busy(e.target, async () => {
         await api('POST', `/api/admin/routers/${id}/audit`, { provider: provSel && !provSel.classList.contains('hidden') ? provSel.value : '' });
@@ -1548,14 +1636,14 @@ function tabAudit(id) {
       if (Date.now() - lastList < 4000 && !wasRunning) return;
       lastList = Date.now();
       try { info = await api('GET', `/api/routers/${id}/audits`); } catch (e) { return toast(e.message, 'bad'); }
-      const opts = info.reports.map(r => h('option', { value: r.id, selected: r.id === loadedId },
+      const opts = info.reports.map(r => h('option', { key: r.id, value: r.id, selected: r.id === loadedId },
         `${fmtTime(r.startedAt)} · ${r.status === 'running' ? 'đang chạy' : r.status === 'error' ? 'lỗi' : `bảo mật ${r.secScore} · hiệu suất ${r.perfScore}`}${r.source === 'ai' ? ' · AI' : ''}`));
-      fill(histSel, info.reports.length ? opts : h('option', { value: '' }, 'Chưa có báo cáo'));
+      patch(histSel, info.reports.length ? opts : h('option', { value: '' }, 'Chưa có báo cáo'));
       if (provSel) {
         const usable = (info.providers || []).filter(p => p.usable);
         const prev = provSel.value || info.aiDefault;
         provSel.classList.toggle('hidden', !info.aiReady || usable.length < 2);
-        fill(provSel, usable.map(p => h('option', { value: p.id, selected: p.id === prev }, p.name + ' · ' + p.model)));
+        patch(provSel, usable.map(p => h('option', { key: p.id, value: p.id, selected: p.id === prev }, p.name + ' · ' + p.model)));
       }
       const newest = info.reports.find(r => r.status !== 'running');
       if (wasRunning && !info.running && newest) { await showReport(newest.id); return; }
@@ -1784,7 +1872,7 @@ function adminRoutersPage() {
         { t: '', r: r => h('button', { class: 'sm', onclick: () => routerForm(r, d.views[r.id], sys) }, 'Sửa') },
       ], list, { empty: 'Chưa có router. Bấm “Thêm router”.', rowClass: r => r.enabled ? null : 'off' });
       const ports = sys ? (sys.listening || []).map(a => a.replace(/^.*:/, '')) : [];
-      fill(sysNote, ports.length ? `Nhận syslog từ router tại UDP cổng ${ports.join(', ')}. Xem tình trạng và gán địa chỉ gửi ở tab Syslog của từng router.` +
+      patch(sysNote, ports.length ? `Nhận syslog từ router tại UDP cổng ${ports.join(', ')}. Xem tình trạng và gán địa chỉ gửi ở tab Syslog của từng router.` +
         ((sys.failed || []).length ? ' Không mở được: ' + sys.failed.join('; ') + '.' : '') : 'Bộ nhận syslog đang tắt (chạy với -syslog :514,:5514 để bật).');
       if (editId && !opened) { opened = true; const r = list.find(x => x.id === editId); if (r) routerForm(r, d.views[r.id], sys); }
     },
@@ -1904,7 +1992,7 @@ function routerForm(r, view, sys) {
       'DrayPulse đang ngừng đăng nhập SSH và không gửi mật khẩu. Chỉ chấp nhận nếu bạn vừa thay, reset hoặc nâng cấp router; nếu không, có thể có thiết bị khác đang giả làm router.',
       h('div', { class: 'small mono' }, 'Đã lưu: ' + k.known), h('div', { class: 'small mono' }, 'Router đưa ra: ' + k.offered),
       h('button', { type: 'button', class: 'sm', onclick: e => busy(e.target, async () => {
-        if (!confirm('Chấp nhận khoá SSH mới của router?\n' + k.offered)) return;
+        if (!await ask('Chấp nhận khoá SSH mới của router?\n' + k.offered, 'Chấp nhận', 'danger')) return;
         await api('POST', `/api/admin/routers/${r.id}/ssh-key`, { fingerprint: k.offered });
         toast('Đã chấp nhận khoá SSH mới', 'ok'); await loadKey();
       }) }, 'Chấp nhận khoá mới'))
@@ -1959,14 +2047,14 @@ function routerForm(r, view, sys) {
     } catch (e) { toast(e.message, 'bad'); }
   } }];
   if (!isNew) actions.unshift({ t: 'Xoá router', cls: 'danger', fn: async close => {
-    if (!confirm(`Xoá router “${r.name}” cùng toàn bộ lịch sử, thiết bị và sự kiện?`)) return;
+    if (!await ask(`Xoá router “${r.name}” cùng toàn bộ lịch sử, thiết bị và sự kiện?`, 'Xoá router', 'danger')) return;
     const url = `/api/admin/routers/${r.id}`;
     toast('Đang xoá router…');
     try {
       try { await api('DELETE', url); } catch (e) {
         if (e.status !== 409) throw e;
         // the blocks could not be removed from the router: only the admin can decide
-        if (!confirm(`${e.message}\n\nNếu vẫn xoá, các thiết bị đang bị chặn sẽ tiếp tục bị router chặn cho đến khi bạn tự xoá luật “DrayPulse” trong Firewall của router. Vẫn xoá?`)) return;
+        if (!await ask(`${e.message}\n\nNếu vẫn xoá, các thiết bị đang bị chặn sẽ tiếp tục bị router chặn cho đến khi bạn tự xoá luật “DrayPulse” trong Firewall của router. Vẫn xoá?`, 'Vẫn xoá', 'danger')) return;
         await api('DELETE', url + '?force=1');
       }
       close(); toast('Đã xoá'); refresh();
@@ -2025,7 +2113,7 @@ function userForm(u, routers) {
     } catch (e) { toast(e.message, 'bad'); }
   } }];
   if (!isNew && u.id !== me.id) actions.unshift({ t: 'Xoá', cls: 'danger', fn: async close => {
-    if (!confirm(`Xoá người dùng ${u.username}?`)) return;
+    if (!await ask(`Xoá người dùng ${u.username}?`, 'Xoá', 'danger')) return;
     try { await api('DELETE', `/api/admin/users/${u.id}`); close(); refresh(); } catch (e) { toast(e.message, 'bad'); }
   } });
   modal(isNew ? 'Thêm người dùng' : 'Sửa ' + u.username, h('div', { class: 'form' }, field('Tên đăng nhập', name), field('Vai trò', role), field('Mật khẩu', pass),
@@ -2046,7 +2134,7 @@ function settingsPage() {
     update(d) {
       const useChat = (ch, id) => { inputs[ch].chat.value = id; inputs[ch].chat.focus(); toast('Đã điền Chat ID – bấm “Lưu cài đặt”', 'ok'); };
       const recent = d.recentChats || [];
-      fill(recentBox, recent.length ? table([
+      patch(recentBox, recent.length ? table([
         { t: 'Kênh', v: x => x.channel, r: x => x.channel === 'zalo' ? 'Zalo' : 'Telegram' },
         { t: 'Người gửi / nhóm', v: x => x.name, r: x => h('div', null, x.name || '–', x.kind ? h('div', { class: 'muted small' }, x.kind) : null) },
         { t: 'Chat ID', v: x => x.chatId, r: x => h('span', { class: 'mono' }, x.chatId) },
@@ -2332,7 +2420,7 @@ function aiAccountForm(p, done) {
     try { await api('POST', '/api/admin/ai/providers', collect()); close(); toast('Đã lưu tài khoản AI', 'ok'); done(); } catch (e) { toast(e.message, 'bad'); }
   } }];
   if (!isNew) actions.unshift({ t: 'Xoá', cls: 'danger', fn: async close => {
-    if (!confirm(`Xoá tài khoản AI “${p.name}”?`)) return;
+    if (!await ask(`Xoá tài khoản AI “${p.name}”?`, 'Xoá', 'danger')) return;
     try { await api('DELETE', `/api/admin/ai/providers/${p.id}`); close(); done(); } catch (e) { toast(e.message, 'bad'); }
   } });
   modal(isNew ? 'Thêm tài khoản AI' : 'Sửa tài khoản AI: ' + p.name, h('div', { class: 'form' },
