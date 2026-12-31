@@ -152,9 +152,16 @@ func probeDHCP(ctx context.Context, conn net.PacketConn, dst net.Addr, mac net.H
 		if !seen[o.Server] {
 			seen[o.Server] = true
 			out = append(out, o)
+			if len(out) >= maxOffers {
+				return out, nil
+			}
 		}
 	}
 }
+
+// maxOffers: a real network has a few DHCP servers; made-up answers must not
+// fill the list and the event log.
+const maxOffers = 20
 
 // dhcpAllowed lists the addresses of the monitored routers (their LAN
 // gateways and interface addresses) plus the admin's extra list.
@@ -273,31 +280,55 @@ func (w *dhcpWatch) Last() *DHCPScan {
 	return w.last
 }
 
-// dhcpAlerts notifies once per rogue server every 6 hours.
+const dhcpAlertEvery = 6 * 3600 * 1000
+
+// dhcpAlerts notifies once per rogue server every 6 hours, with one message
+// per router and scan.
 func (h *Hub) dhcpAlerts(scan *DHCPScan) {
 	now := nowMs()
+	var fresh []DHCPSeen
+	h.dhcp.mu.Lock()
+	for k, at := range h.dhcp.alerted {
+		if now-at > dhcpAlertEvery {
+			delete(h.dhcp.alerted, k)
+		}
+	}
+	if h.dhcp.alerted == nil {
+		h.dhcp.alerted = map[string]int64{}
+	}
 	for _, s := range scan.Seen {
-		if s.Allowed {
-			continue
-		}
-		h.dhcp.mu.Lock()
-		if h.dhcp.alerted == nil {
-			h.dhcp.alerted = map[string]int64{}
-		}
-		last := h.dhcp.alerted[s.Server]
-		fresh := now-last > 6*3600*1000
-		if fresh {
+		if _, told := h.dhcp.alerted[s.Server]; !s.Allowed && !told {
 			h.dhcp.alerted[s.Server] = now
+			fresh = append(fresh, s)
 		}
-		h.dhcp.mu.Unlock()
-		if !fresh {
-			continue
-		}
+	}
+	h.dhcp.mu.Unlock()
+
+	byRouter := map[*RState][]DHCPSeen{}
+	var order []*RState
+	for _, s := range fresh {
 		rs := h.routerForAddr(s.Offered)
 		if rs == nil {
 			rs = h.routerForAddr(s.Server)
 		}
+		if byRouter[rs] == nil {
+			order = append(order, rs)
+		}
+		byRouter[rs] = append(byRouter[rs], s)
+	}
+	for _, rs := range order {
+		s, more := byRouter[rs][0], byRouter[rs][1:]
 		msg := fmt.Sprintf("Phát hiện DHCP server lạ %s trên mạng (cấp IP %s, gateway %s, qua cổng %s của máy DrayPulse) – có thể là modem/router cắm nhầm vào LAN", s.Server, s.Offered, firstNonEmpty(s.Gateway, "?"), s.Iface)
+		if len(more) > 0 {
+			var ips []string
+			for _, x := range more[:min(len(more), 5)] {
+				ips = append(ips, x.Server)
+			}
+			msg += fmt.Sprintf(". Còn %d DHCP server lạ khác: %s", len(more), strings.Join(ips, ", "))
+			if len(more) > len(ips) {
+				msg += "…"
+			}
+		}
 		if rs == nil {
 			log.Print(msg)
 			if h.notify != nil {

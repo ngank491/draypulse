@@ -90,6 +90,8 @@ sudo sh ./install.sh
 Script cài DrayPulse thành dịch vụ systemd, tự chạy khi khởi động máy, rồi in ra địa chỉ và mã khởi tạo. Dữ liệu nằm trong `/var/lib/draypulse`.
 
 - Đổi cổng web: `sudo sh ./install.sh --port 9090`
+- Bật HTTPS bằng chứng chỉ tự ký: `sudo sh ./install.sh --tls auto` (tắt: `--tls off`)
+- Xem ai đã đăng nhập hoặc thay đổi cài đặt: `sudo journalctl -u draypulse | grep "truy cập:"`
 - Gỡ cài đặt, giữ lại dữ liệu: `sudo sh ./install.sh --uninstall`
 
 Script chưa hỗ trợ **armv7** (Raspberry Pi OS 32-bit). Với gói này, hãy chạy trực tiếp `./draypulse -data ./data`.
@@ -113,6 +115,8 @@ docker run -d --name draypulse --restart unless-stopped \
 
 Xem mã khởi tạo bằng `docker logs draypulse`. Nếu dùng Docker Compose, lấy file [compose.yaml](compose.yaml).
 
+Nếu dùng chức năng **chặn client**, hãy thêm IP và MAC của máy chạy Docker vào *Cài đặt → Chặn client an toàn → Không bao giờ chặn*. Từ trong container, DrayPulse không nhìn thấy địa chỉ của máy chủ nên không tự tránh chặn nhầm được.
+
 ### Home Assistant OS
 
 1. Vào **Settings → Add-ons → Add-on Store → ⋮ → Repositories**, thêm `https://github.com/ngank491/draypulse`.
@@ -125,7 +129,7 @@ Dữ liệu được giữ nguyên. Nên tải một bản sao lưu trước khi
 | Cách cài | Cách nâng cấp |
 |---|---|
 | Windows, macOS | Dừng DrayPulse, thay file chạy bằng bản mới rồi mở lại |
-| Linux | Giải nén gói mới và chạy lại `sudo sh ./install.sh`. Nếu đã đổi cổng, thêm lại `--port` |
+| Linux | Giải nén gói mới và chạy lại `sudo sh ./install.sh`. Cổng và các tham số của dịch vụ được giữ nguyên |
 | Docker | Tải image mới bằng `docker pull`, rồi tạo lại container với cùng volume |
 | Home Assistant | Bấm **Update** trong trang add-on |
 

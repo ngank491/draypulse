@@ -427,12 +427,45 @@ type cliInput struct {
 	lines []byte // complete lines, cleaned
 	part  []byte // the unfinished last line, as received
 	from  int    // offset in lines (a line start) where the next search begins
+
+	// rest is what is still to come of a page prompt that arrived in pieces,
+	// expected at part[restAt:]. It must not end up in front of the next row.
+	rest   string
+	restAt int
+}
+
+// pagePrompt follows "--- MORE" on DrayOS.
+const pagePrompt = " ---   ['q': Quit, 'Enter': New Lines, 'Space Bar': Next Page] ---"
+
+var reMoreTail = regexp.MustCompile(`(?i)-\s*more(\s*-+.*)$`)
+
+// restOfPrompt is the missing end of a page prompt, "" when it is complete or
+// not one that is known.
+func restOfPrompt(text string) string {
+	if m := reMoreTail.FindStringSubmatch(text); m != nil && strings.HasPrefix(pagePrompt, m[1]) {
+		return pagePrompt[len(m[1]):]
+	}
+	return ""
+}
+
+func (t *cliInput) dropRest() {
+	if t.rest == "" {
+		return
+	}
+	switch got := string(t.part[t.restAt:]); {
+	case strings.HasPrefix(got, t.rest):
+		t.part = append(t.part[:t.restAt], got[len(t.rest):]...)
+		t.rest = ""
+	case !strings.HasPrefix(t.rest, got):
+		t.rest = "" // something else came
+	}
 }
 
 func (t *cliInput) reset() { *t = cliInput{} }
 
 func (t *cliInput) add(b []byte) {
 	t.part = append(t.part, b...)
+	t.dropRest()
 	if i := bytes.LastIndexByte(t.part, '\n'); i >= 0 {
 		t.lines = append(t.lines, cleanCLI(string(t.part[:i+1]))...)
 		t.part = append(t.part[:0], t.part[i+1:]...)
@@ -486,6 +519,7 @@ func (cc *cliConn) expect(ctx context.Context, timeout time.Duration, pats ...*r
 		}
 		if moreRe.MatchString(text) { // pager: ask for the next page and keep the text
 			in.replaceTail(moreRe.ReplaceAllString(text, ""))
+			in.rest, in.restAt = restOfPrompt(text), len(in.part)
 			cc.write(" ")
 			continue
 		}

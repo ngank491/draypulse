@@ -1,12 +1,21 @@
 package app
 
 import (
+	"math"
 	"net/netip"
 	"strings"
 	"time"
 )
 
 // Extra router events. All functions here run with rs.mu held.
+
+// uptimeWrap: SNMP counts the uptime in hundredths of a second in 32 bits, so
+// it starts again from 0 after 497 days without any reboot.
+const uptimeWrap = float64(1<<32) / 100
+
+func uptimeWrapped(uptime, expected float64) bool {
+	return expected > uptimeWrap-120 && math.Abs(uptime-(expected-uptimeWrap)) < 300
+}
 
 // lifecycleEvents: first contact, reboots and firmware upgrades.
 func (h *Hub) lifecycleEvents(rs *RState, eff *effects, res Row, uptime float64, prevSeen, now int64) {
@@ -19,8 +28,12 @@ func (h *Hub) lifecycleEvents(rs *RState, eff *effects, res Row, uptime float64,
 	default:
 		if rs.Uptime > 0 && uptime > 0 {
 			// expected uptime if the router had kept running since we last saw it
-			expected := rs.Uptime + float64(now-prevSeen)/1000
-			if uptime+120 < expected {
+			gone := float64(now-prevSeen) / 1000
+			if !rs.seenMono.IsZero() { // setting the host's clock is no reboot of the router
+				gone = min(gone, time.Since(rs.seenMono).Seconds())
+			}
+			expected := rs.Uptime + gone
+			if uptime+120 < expected && !uptimeWrapped(uptime, expected) {
 				eff.add(now, "warning", "🔄", "Router vừa khởi động lại (đã chạy "+humanDur(int64(uptime*1000))+")", true)
 				rs.dirty = true
 				rs.blockRecheck.Store(true) // compare the blocks right away
@@ -33,7 +46,7 @@ func (h *Hub) lifecycleEvents(rs *RState, eff *effects, res Row, uptime float64,
 		}
 	}
 	if uptime > 0 {
-		rs.Uptime = uptime
+		rs.Uptime, rs.seenMono = uptime, time.Now()
 	}
 	if ver != "" {
 		rs.Version = ver

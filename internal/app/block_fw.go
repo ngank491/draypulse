@@ -73,6 +73,20 @@ type fwLayout struct {
 	Low      int            `json:"low,omitempty"`  // lowest IP object index ever used (they are taken from the top down)
 }
 
+// ownMembers: the group holds nothing but DrayPulse's objects.
+func (l *fwLayout) ownMembers(mem [fwPerGroup]int) bool {
+	own := map[int]bool{0: true}
+	for _, i := range l.Objects {
+		own[i] = true
+	}
+	for _, i := range mem {
+		if !own[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // noteObj keeps Low: where to look for objects that came back with an old
 // configuration.
 func (l *fwLayout) noteObj(i int) {
@@ -490,9 +504,13 @@ func (h *Hub) fwApply(o *bindOps, routerID int64, want []string) (*FwReport, err
 		if err != nil {
 			return rep, err
 		}
-		if cur.Name != "" && cur.Name != fmt.Sprintf("DrayPulse%d", gi+1) {
+		used := cur.Name
+		if used == "" && !lay.ownMembers(cur.Members) {
+			used = "chưa đặt tên, đã có thành viên"
+		}
+		if used != "" && used != fmt.Sprintf("DrayPulse%d", gi+1) {
 			if gi*fwPerGroup < len(want) {
-				return rep, fmt.Errorf("nhóm IP %d của router đang được dùng (“%s”): DrayPulse cần nhóm %d để chặn quá %d thiết bị/IP", g, cur.Name, g, gi*fwPerGroup)
+				return rep, fmt.Errorf("nhóm IP %d của router đang được dùng (“%s”): DrayPulse cần nhóm %d để chặn quá %d thiết bị/IP", g, used, g, gi*fwPerGroup)
 			}
 			foreign[g] = true
 		}
@@ -669,7 +687,7 @@ func (h *Hub) fwApply(o *bindOps, routerID int64, want []string) (*FwReport, err
 			}
 			lay.TurnedOn = false
 		}
-		return rep, h.fwVerify(o, lay, set, slots, nil)
+		return rep, h.fwVerify(o, lay, foreign, set, slots, nil)
 	}
 	// 6. the rules: groups first, then the rules (left alone when already
 	// right, so a comparison in sync writes nothing)
@@ -761,7 +779,7 @@ func (h *Hub) fwApply(o *bindOps, routerID int64, want []string) (*FwReport, err
 		}
 		rep.FilterOn = true
 	}
-	return rep, h.fwVerify(o, lay, set, slots, keys)
+	return rep, h.fwVerify(o, lay, foreign, set, slots, keys)
 }
 
 // fwRulesOff switches off DrayPulse's rules in a set that is no longer the
@@ -900,8 +918,8 @@ func (h *Hub) fwFreeObj(o *bindOps, used map[int]bool) (int, error) {
 	return 0, fmt.Errorf("router không còn đối tượng IP trống (DrayPulse tìm từ số %d xuống %d)", fwObjTop, fwObjLow)
 }
 
-// fwVerify reads the groups and rules back.
-func (h *Hub) fwVerify(o *bindOps, lay fwLayout, set int, slots []int, keys []string) error {
+// fwVerify reads the groups and rules back; foreign groups are the admin's.
+func (h *Hub) fwVerify(o *bindOps, lay fwLayout, foreign map[int]bool, set int, slots []int, keys []string) error {
 	var idx []int
 	for _, k := range keys {
 		idx = append(idx, lay.Objects[k])
@@ -912,7 +930,7 @@ func (h *Hub) fwVerify(o *bindOps, lay fwLayout, set int, slots []int, keys []st
 		if err != nil {
 			return err
 		}
-		if cur.Name != "" && cur.Name != fmt.Sprintf("DrayPulse%d", gi+1) && gi*fwPerGroup >= len(idx) {
+		if foreign[g] {
 			continue // the admin's group, not needed by DrayPulse
 		}
 		for k := 0; k < fwPerGroup; k++ {

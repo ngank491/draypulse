@@ -174,10 +174,29 @@ var (
 	reARPLine = regexp.MustCompile(`^\s*\d+\s+(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\s*(` + reMACPat + `)\s*(.*?)\s*$`)
 	reDHCPRow = regexp.MustCompile(`^\s*\d+\s+(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\s+(` + reMACPat + `)\s+(\S+)\s*(.*?)\s*>?\s*$`)
 	reDHCPLAN = regexp.MustCompile(`^\s*((?:LAN|DMZ|IP_ROUTED)\S*)\s*(?::|$)`)
-	reIfaceNm = regexp.MustCompile(`^(?i)(LAN|WAN|DMZ|VPN|IP_?ROUTED|USB|PVC|SFP|WLAN|SSID)\S*$`)
+	reIfaceNm = regexp.MustCompile(`^(?i)(?:(?:LAN|WAN|DMZ|VPN|USB|PVC|SFP|WLAN|SSID)[-_]?\d*|IP_?ROUTED\S*)$`)
+	reVLANCol = regexp.MustCompile(`^(?i)(?:VLAN\d*|-+)$`)
 )
 
 func dashMAC(m string) string { return normMAC(strings.ReplaceAll(m, "-", ":")) }
+
+// arpIface finds the interface column in what follows the MAC address: the
+// optional host name is before it, VLAN and port are after it. A host may be
+// called "WAN-PC" or even "LAN1", so the name followed by a VLAN column wins,
+// then the last one.
+func arpIface(f []string) int {
+	at := -1
+	for i, x := range f {
+		if !reIfaceNm.MatchString(x) {
+			continue
+		}
+		at = i
+		if i+1 < len(f) && reVLANCol.MatchString(f[i+1]) {
+			break
+		}
+	}
+	return at
+}
 
 // parseARP reads "ip arp status":
 //
@@ -192,20 +211,16 @@ func parseARP(s string) []Row {
 		}
 		r := Row{"address": m[1], "mac-address": dashMAC(m[2]), "status": "reachable", "dynamic": "true"}
 		f := strings.Fields(m[3])
-		// find the interface column; host id (optional) is before it, VLAN and port after
-		for i, x := range f {
-			if reIfaceNm.MatchString(x) {
-				r["interface"] = x
-				if i > 0 {
-					r["host"] = strings.Join(f[:i], " ")
-				}
-				if i+1 < len(f) {
-					r["vlan"] = dashEmpty(f[i+1])
-				}
-				if i+2 < len(f) {
-					r["port"] = dashEmpty(f[i+2])
-				}
-				break
+		if i := arpIface(f); i >= 0 {
+			r["interface"] = f[i]
+			if i > 0 {
+				r["host"] = strings.Join(f[:i], " ")
+			}
+			if i+1 < len(f) {
+				r["vlan"] = dashEmpty(f[i+1])
+			}
+			if i+2 < len(f) {
+				r["port"] = dashEmpty(f[i+2])
 			}
 		}
 		if r["mac-address"] == "" || r["mac-address"] == "00:00:00:00:00:00" {

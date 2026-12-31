@@ -106,6 +106,7 @@ type Client struct {
 	Resolved    string `json:"resolved,omitempty"`
 	ResolvedSrc string `json:"resolvedSrc,omitempty"`
 	ResolvedAt  int64  `json:"resolvedAt,omitempty"`
+	Unannounced bool   `json:"unannounced,omitempty"` // new, only known from a DHCP lease so far
 
 	savedAt int64
 	dirty   bool
@@ -329,13 +330,13 @@ func (h *Hub) updateClients(rs *RState, now int64) {
 			continue
 		}
 		c := rs.Clients[mac]
-		isNew := c == nil
-		if isNew {
-			c = &Client{MAC: mac, FirstSeen: now, dirty: true}
+		if c == nil {
+			c = &Client{MAC: mac, FirstSeen: now, dirty: true, Unannounced: rs.clientsReady}
 			rs.Clients[mac] = c
 		}
 		update(c, o)
-		if isNew && rs.clientsReady && o.strong {
+		if c.Unannounced && o.strong { // often one reading after its lease
+			c.Unannounced, c.dirty = false, true
 			eff.add(now, "info", "🆕", "Thiết bị mới vào mạng: "+c.display()+" – "+c.IP+" ("+c.MAC+")", notifyNew)
 		}
 	}
