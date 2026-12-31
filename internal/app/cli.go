@@ -136,7 +136,7 @@ type cliConn struct {
 	lastUse time.Time
 	rw      io.ReadWriter
 	closeFn func()
-	buf     bytes.Buffer
+	in      cliInput
 	readCh  chan []byte
 	errCh   chan error
 	telnet  bool
@@ -418,46 +418,98 @@ func (cc *cliConn) telnetFilter(b []byte) []byte {
 	return out
 }
 
-// expect reads until one of the patterns matches the accumulated buffer.
+// cliInput is the output received so far. A long answer (the ARP and DHCP tables
+// of a big router) arrives in hundreds of pieces; cleaning and searching all
+// of it again for each piece took seconds of CPU time per minute. Complete
+// lines are therefore cleaned once, and a search starts at the last lines that
+// were searched before.
+type cliInput struct {
+	lines []byte // complete lines, cleaned
+	part  []byte // the unfinished last line, as received
+	from  int    // offset in lines (a line start) where the next search begins
+}
+
+func (t *cliInput) reset() { *t = cliInput{} }
+
+func (t *cliInput) add(b []byte) {
+	t.part = append(t.part, b...)
+	if i := bytes.LastIndexByte(t.part, '\n'); i >= 0 {
+		t.lines = append(t.lines, cleanCLI(string(t.part[:i+1]))...)
+		t.part = append(t.part[:0], t.part[i+1:]...)
+	}
+}
+
+// tail is the cleaned text from t.from on.
+func (t *cliInput) tail() string { return string(t.lines[t.from:]) + cleanCLI(string(t.part)) }
+
+func (t *cliInput) replaceTail(s string) {
+	i := strings.LastIndexByte(s, '\n') + 1
+	t.lines = append(t.lines[:t.from], s[:i]...)
+	t.part = append(t.part[:0], s[i:]...)
+	t.from = min(t.from, t.lastTexts()) // lines may have become blank
+}
+
+// lastTexts is the start of the last two complete lines with text. The
+// patterns skip white space, so a match can begin that far back.
+func (t *cliInput) lastTexts() int {
+	end := len(t.lines)
+	for texts := 0; end > 0 && texts < 2; {
+		start := bytes.LastIndexByte(t.lines[:end-1], '\n') + 1
+		if len(bytes.TrimSpace(t.lines[start:end])) > 0 {
+			texts++
+		}
+		end = start
+	}
+	return end
+}
+
+// searched: the text so far has no match, the next search can skip it.
+func (t *cliInput) searched() { t.from = max(t.from, t.lastTexts()) }
+
+// expect reads until one of the patterns matches the accumulated text.
 // It returns the index of the pattern and the text before the match.
 func (cc *cliConn) expect(ctx context.Context, timeout time.Duration, pats ...*regexp.Regexp) (int, string, error) {
 	t := time.NewTimer(timeout)
 	defer t.Stop()
+	in := &cc.in
+	in.from = 0 // these patterns have not seen the text yet
+	all := func() string { in.from = 0; return in.tail() }
 	for {
-		text := cleanCLI(cc.buf.String())
+		text := in.tail()
 		for i, p := range pats {
 			if loc := p.FindStringIndex(text); loc != nil {
-				cc.buf.Reset()
+				before := string(in.lines[:in.from]) + text[:loc[0]]
 				cc.matched = text[loc[0]:loc[1]]
-				return i, text[:loc[0]], nil
+				in.reset()
+				return i, before, nil
 			}
 		}
 		if moreRe.MatchString(text) { // pager: ask for the next page and keep the text
-			cc.buf.Reset()
-			cc.buf.WriteString(moreRe.ReplaceAllString(text, ""))
+			in.replaceTail(moreRe.ReplaceAllString(text, ""))
 			cc.write(" ")
 			continue
 		}
-		if cc.buf.Len() > 4<<20 {
+		in.searched()
+		if len(in.lines)+len(in.part) > 4<<20 {
 			return -1, "", errors.New("CLI trả về quá nhiều dữ liệu")
 		}
 		select {
 		case <-ctx.Done():
 			return -1, "", errors.New("CLI router không phản hồi (timeout)")
 		case <-t.C:
-			return -1, text, errors.New("CLI router không phản hồi (timeout)")
+			return -1, all(), errors.New("CLI router không phản hồi (timeout)")
 		case b, ok := <-cc.readCh:
 			if !ok {
 				err := <-cc.errCh
 				if err == io.EOF {
 					err = errors.New("router đóng phiên CLI")
 				}
-				return -1, text, err
+				return -1, all(), err
 			}
 			if cc.telnet {
 				b = cc.telnetFilter(b)
 			}
-			cc.buf.Write(b)
+			in.add(b)
 		}
 	}
 }
@@ -627,7 +679,7 @@ func (c *cliClient) runLocked(ctx context.Context, cmds []string) (map[string]st
 		}
 		cc.raw.SetDeadline(time.Now().Add(wait + 5*time.Second))
 		cc.drain(20*time.Millisecond, 500*time.Millisecond) // nothing may be pending before a command
-		cc.buf.Reset()
+		cc.in.reset()
 		if err := cc.write(cmd + "\r\n"); err != nil {
 			return out, err
 		}
