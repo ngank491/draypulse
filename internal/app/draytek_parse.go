@@ -214,7 +214,7 @@ func parseARP(s string) []Row {
 		if i := arpIface(f); i >= 0 {
 			r["interface"] = f[i]
 			if i > 0 {
-				r["host"] = strings.Join(f[:i], " ")
+				r["host"] = dashEmpty(strings.Join(f[:i], " ")) // the 2926 prints "---" for no name
 			}
 			if i+1 < len(f) {
 				r["vlan"] = dashEmpty(f[i+1])
@@ -243,7 +243,7 @@ func parseDHCP(s string) []Row {
 		if m == nil {
 			continue
 		}
-		host := strings.TrimSpace(strings.TrimSuffix(m[4], ">"))
+		host := dashEmpty(strings.TrimSuffix(m[4], ">"))
 		out = append(out, Row{"address": m[1], "active-address": m[1], "mac-address": dashMAC(m[2]),
 			"expires-after": m[3], "host-name": host, "server": lan, "status": "bound", "dynamic": "true"})
 	}

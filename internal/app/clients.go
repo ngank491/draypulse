@@ -139,6 +139,12 @@ func (h *Hub) loadClients(rs *RState) error {
 		var c Client
 		if json.Unmarshal(b, &c) == nil && c.MAC != "" {
 			c.savedAt = nowMs()
+			if c.Host != "" && dashEmpty(c.Host) == "" { // "---" was taken for a name up to 0.9.4
+				c.Host, c.dirty = "", true
+				if c.NameSrc == "dhcp" {
+					c.Name, c.NameSrc = "", ""
+				}
+			}
 			rs.Clients[c.MAC] = &c
 		}
 	}
