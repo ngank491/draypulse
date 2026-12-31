@@ -433,3 +433,41 @@ func TestStoreFileMode(t *testing.T) {
 		t.Fatal(fi.Mode(), err)
 	}
 }
+
+// The 2926 prints "---" in the name column of a device without a name.
+func TestDashIsNoName(t *testing.T) {
+	arp := parseARP("   2   192.168.1.10   0A-00-27-5D-1A-09  ---  LAN1  VLAN0  P1\n   3   192.168.1.11   0A-00-27-5D-1A-10  a-b  LAN1  VLAN0  P1")
+	if len(arp) != 2 || arp[0]["host"] != "" || arp[0]["interface"] != "LAN1" || arp[0]["port"] != "P1" || arp[1]["host"] != "a-b" {
+		t.Fatalf("%v", arp)
+	}
+	if d := parseDHCP("LAN1 :\n  1  192.168.1.10  0A-00-27-5D-1A-09  23:10:00  ---\n"); len(d) != 1 || d[0]["host-name"] != "" {
+		t.Fatalf("%v", d)
+	}
+	// names saved by an older version, also of devices that are away
+	h, rs, st := newClientHub(t)
+	now := nowMs()
+	if err := st.SaveClients(rs.id, []clientRow{
+		{"0A:00:27:5D:1A:09", []byte(`{"mac":"0A:00:27:5D:1A:09","ip":"192.168.1.10","host":"---","name":"---","nameSrc":"dhcp"}`), now},
+		{"0A:00:27:5D:1A:11", []byte(`{"mac":"0A:00:27:5D:1A:11","ip":"192.168.1.12","host":"---","name":"Kho","nameSrc":"alias"}`), now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st.SetAlias(rs.id, "0A:00:27:5D:1A:11", "Kho")
+	rs.mu.Lock()
+	err := h.loadClients(rs)
+	rs.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.observeSection(rs, "arp", append(arp, Row{"address": "192.168.1.13", "mac-address": "0A:00:27:5D:1A:13", "host": "", "status": "reachable", "interface": "LAN1"}), now)
+	h.updateClients(rs, now)
+	if c := rs.Clients["0A:00:27:5D:1A:09"]; c.Name != "" || c.Host != "" {
+		t.Fatalf("%+v", c)
+	}
+	if c := rs.Clients["0A:00:27:5D:1A:11"]; c.Name != "Kho" || c.Host != "" {
+		t.Fatalf("%+v", c)
+	}
+	if all := eventText(t, st); strings.Contains(all, "---") || !strings.Contains(all, "Thiết bị mới vào mạng: thiết bị dùng MAC ngẫu nhiên – 192.168.1.13") {
+		t.Fatalf("events:\n%s", all)
+	}
+}
