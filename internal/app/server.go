@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -234,49 +235,88 @@ type limiter struct {
 
 type limEntry struct {
 	fails int
+	busy  int // attempts let through whose result is not known yet
 	until time.Time
 	last  time.Time
 }
 
 func newLimiter() *limiter { return &limiter{m: map[string]*limEntry{}} }
 
-func (l *limiter) wait(key string) time.Duration {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if e := l.m[key]; e != nil {
-		return time.Until(e.until)
-	}
-	return 0
-}
+const (
+	limUser = 5  // wrong passwords for one name from one address
+	limAddr = 50 // wrong passwords from one address, whatever the name
+	limBusy = 10 // logins of one address checked or queued at the same time
+)
 
-func (l *limiter) fail(key string) {
+type limResult int
+
+const (
+	limFailed limResult = iota
+	limOK               // right password: forget the failures
+	limVoid             // not a guess: count nothing
+)
+
+// begin asks for one attempt; every attempt let through (0) must be ended with
+// done. Attempts still being checked count like failed ones, so sending many
+// at once gives no more guesses than sending them one by one.
+func (l *limiter) begin(key string, limit int) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
 	if len(l.m) > 10000 {
 		for k, e := range l.m {
-			if now.Sub(e.last) > time.Hour {
+			if e.busy == 0 && now.Sub(e.last) > time.Hour {
 				delete(l.m, k)
 			}
 		}
 	}
 	e := l.m[key]
-	if e == nil || now.Sub(e.last) > time.Hour {
-		e = &limEntry{}
+	if e == nil || e.busy == 0 && now.Sub(e.last) > time.Hour {
+		e = &limEntry{last: now}
 		l.m[key] = e
 	}
-	e.fails++
-	e.last = now
-	if e.fails >= 5 {
-		d := time.Minute << min(e.fails-5, 4) // 1, 2, 4, 8, 16 minutes
-		e.until = now.Add(min(d, 15*time.Minute))
+	if d := e.until.Sub(now); d > 0 {
+		return d
+	}
+	if e.busy >= min(max(limit-e.fails, 1), limBusy) {
+		return time.Second
+	}
+	e.busy++
+	return 0
+}
+
+func (l *limiter) done(key string, limit int, res limResult) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.m[key]
+	if e == nil {
+		return
+	}
+	e.busy--
+	switch res {
+	case limOK:
+		e.fails, e.until = 0, time.Time{}
+	case limFailed:
+		e.fails++
+		e.last = time.Now()
+		if e.fails >= limit {
+			d := time.Minute << min(e.fails-limit, 4) // 1, 2, 4, 8, 15 minutes
+			e.until = e.last.Add(min(d, 15*time.Minute))
+		}
+	}
+	if e.busy == 0 && e.fails == 0 {
+		delete(l.m, key)
 	}
 }
 
-func (l *limiter) reset(key string) {
-	l.mu.Lock()
-	delete(l.m, key)
-	l.mu.Unlock()
+// limiterAddr: one IPv6 customer has a whole /64 to try from.
+func limiterAddr(ip string) string {
+	if a, err := netip.ParseAddr(ip); err == nil && a.Unmap().Is6() {
+		if p, err := a.WithZone("").Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return ip
 }
 
 func (s *Server) checkPassword(hash, pw string) bool {
@@ -345,16 +385,17 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 409, "hệ thống đã được khởi tạo")
 		return
 	}
-	key := s.clientIP(r) + "|setup"
-	if s.lim.wait(key) > 0 {
+	key := limiterAddr(s.clientIP(r)) + "|setup"
+	if s.lim.begin(key, limUser) > 0 {
 		errJSON(w, 429, "thử sai quá nhiều lần, đợi vài phút")
 		return
 	}
 	if s.setupCode == "" || !equalHash(strings.ToUpper(strings.TrimSpace(in.Code)), s.setupCode) {
-		s.lim.fail(key)
+		s.lim.done(key, limUser, limFailed)
 		errJSON(w, 403, "mã khởi tạo không đúng (xem cửa sổ/log của DrayPulse)")
 		return
 	}
+	s.lim.done(key, limUser, limOK)
 	if err := validUsername(in.Username); err != nil {
 		errJSON(w, 400, err.Error())
 		return
@@ -389,13 +430,20 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Username = strings.TrimSpace(in.Username)
-	key := s.clientIP(r) + "|" + strings.ToLower(in.Username)
-	if d := s.lim.wait(key); d > 0 {
-		errJSON(w, 429, fmt.Sprintf("sai quá nhiều lần, thử lại sau %d giây", int(d.Seconds())+1))
-		return
-	}
 	if len(in.Username) > 64 || len(in.Password) > 256 {
 		errJSON(w, 401, "sai tên đăng nhập hoặc mật khẩu")
+		return
+	}
+	addr := limiterAddr(s.clientIP(r))
+	addrKey, key := "ip|"+addr, addr+"|"+strings.ToLower(in.Username)
+	d := s.lim.begin(addrKey, limAddr)
+	if d <= 0 {
+		if d = s.lim.begin(key, limUser); d > 0 {
+			s.lim.done(addrKey, limAddr, limVoid)
+		}
+	}
+	if d > 0 {
+		errJSON(w, 429, fmt.Sprintf("đăng nhập sai quá nhiều lần hoặc quá dồn dập, thử lại sau %d giây", int(math.Ceil(d.Seconds()))))
 		return
 	}
 	u, err := s.st.UserByName(in.Username)
@@ -406,11 +454,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.checkPassword(dummyHash, in.Password) // same timing for unknown users
 	}
 	if !ok {
-		s.lim.fail(key)
+		s.lim.done(key, limUser, limFailed)
+		s.lim.done(addrKey, limAddr, limFailed)
 		errJSON(w, 401, "sai tên đăng nhập hoặc mật khẩu")
 		return
 	}
-	s.lim.reset(key)
+	s.lim.done(key, limUser, limOK)
+	s.lim.done(addrKey, limAddr, limVoid) // a login of one's own must not clear guesses at other names
 	if err := s.startSession(w, r, u); err != nil {
 		serverErr(w, err)
 		return
@@ -434,15 +484,16 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, u *User)
 		return
 	}
 	key := "pw|" + strconv.FormatInt(u.ID, 10)
-	if s.lim.wait(key) > 0 {
+	if s.lim.begin(key, limUser) > 0 {
 		errJSON(w, 429, "thử sai quá nhiều lần, đợi vài phút")
 		return
 	}
 	if !s.checkPassword(u.passHash, in.Old) {
-		s.lim.fail(key)
+		s.lim.done(key, limUser, limFailed)
 		errJSON(w, 403, "mật khẩu hiện tại không đúng")
 		return
 	}
+	s.lim.done(key, limUser, limOK)
 	if err := validPassword(in.New); err != nil {
 		errJSON(w, 400, err.Error())
 		return
@@ -1020,7 +1071,10 @@ func (s *Server) saveLayout(w http.ResponseWriter, r *http.Request, u *User) {
 		serverErr(w, err)
 		return
 	}
-	s.hub.Reload(id)
+	if err := s.hub.ReloadLayout(id); err != nil && !errors.Is(err, ErrNotFound) {
+		serverErr(w, err)
+		return
+	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -1371,7 +1425,29 @@ func (s *Server) backup(w http.ResponseWriter, r *http.Request, u *User) {
 	defer f.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="draypulse-`+time.Now().Format("20060102-1504")+`.db"`)
-	io.Copy(w, f)
+	if fi, err := f.Stat(); err == nil {
+		w.Header().Set("Content-Length", strconv.FormatInt(fi.Size(), 10)) // a cut download shows as failed
+	}
+	if err := copySlow(w, f, backupStall); err != nil {
+		log.Printf("tải bản sao lưu bị ngắt: %v", err)
+	}
+}
+
+// backupStall: a download is given up when the browser takes nothing for this
+// long, however long the whole file needs.
+const backupStall = 60 * time.Second
+
+// copySlow sends f past the server's write timeout, as long as it moves.
+func copySlow(w http.ResponseWriter, f io.Reader, stall time.Duration) error {
+	rc := http.NewResponseController(w)
+	for {
+		rc.SetWriteDeadline(time.Now().Add(stall))
+		if _, err := io.CopyN(w, f, 64<<10); err == io.EOF {
+			return rc.Flush()
+		} else if err != nil {
+			return err
+		}
+	}
 }
 
 // ---------- MAC blocking ----------

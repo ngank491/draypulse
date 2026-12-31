@@ -171,6 +171,42 @@ type bindOps struct {
 	ctx   context.Context
 	trace func(cmd, out string, err error) // diagnostics: every firewall command
 	wrote bool                             // a firewall change was sent (it may have taken effect even if it failed)
+	read  context.Context                  // the caller's context: used until the first change
+	sweep bool                             // also look for objects the layout does not know
+}
+
+// cmdCtx: a caller that gives up (router settings saved, DrayPulse stopping,
+// browser closed) ends a transaction only while nothing was changed; after
+// that it is completed, not left half done.
+func (o *bindOps) cmdCtx() context.Context {
+	if o.read != nil && !o.wrote {
+		return o.read
+	}
+	return o.ctx
+}
+
+// txGrace: how long a started transaction may go on after its caller gave up.
+const txGrace = 30 * time.Second
+
+// txContext has ctx's deadline but outlives its cancellation by txGrace.
+func txContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(90 * time.Second)
+	}
+	c, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	stop := context.AfterFunc(ctx, func() {
+		if ctx.Err() == context.Canceled {
+			t := time.NewTimer(txGrace)
+			defer t.Stop()
+			select {
+			case <-t.C:
+				cancel()
+			case <-c.Done():
+			}
+		}
+	})
+	return c, func() { stop(); cancel() }
 }
 
 func (o *bindOps) run(cmd string) (string, error) {

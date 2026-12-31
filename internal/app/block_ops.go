@@ -31,6 +31,7 @@ func (h *Hub) fwSync(ctx context.Context, rs *RState, routerID int64, add, drop 
 		return nil, err
 	}
 	defer done()
+	o.sweep = add == "" && drop == "" && rs.blockRecheck.Load()
 	return h.fwApply(o, routerID, list)
 }
 
@@ -181,7 +182,8 @@ func (h *Hub) bindSession(ctx context.Context, rs *RState) (*bindOps, func(), er
 		return nil, nil, err
 	}
 	cli.lockUrgent() // ahead of the poller's queued reads and pings
-	return &bindOps{cli: cli, ctx: ctx}, func() { cli.mu.Unlock(); done() }, nil
+	tx, cancel := txContext(ctx)
+	return &bindOps{cli: cli, ctx: tx, read: ctx}, func() { cancel(); cli.mu.Unlock(); done() }, nil
 }
 
 // BlockClient blocks a single IP (whatever device uses it).
@@ -345,9 +347,11 @@ func (h *Hub) followBlocks(ctx context.Context, rs *RState, arp, lease []Row) {
 
 // reconcileBlocks converges the router to DrayPulse's list every few
 // minutes: objects, groups or the rule lost (a reboot before the settings
-// were saved, a change in the web UI) are put back.
+// were saved, a change in the web UI) are put back. After a restart of the
+// router or of DrayPulse it runs even with nothing blocked: the router may have
+// loaded a saved configuration with blocks that were lifted since.
 func (h *Hub) reconcileBlocks(ctx context.Context, rs *RState) {
-	if !rs.hasBlocks.Load() || !rs.blockMu.TryLock() {
+	if !rs.hasBlocks.Load() && !rs.blockRecheck.Load() || !rs.blockMu.TryLock() {
 		return
 	}
 	defer rs.blockMu.Unlock()
@@ -357,10 +361,18 @@ func (h *Hub) reconcileBlocks(ctx context.Context, rs *RState) {
 	if !cfg.Opts.Block.Enabled {
 		return
 	}
+	if !rs.hasBlocks.Load() && h.fwLoad(cfg.ID).Set == 0 {
+		rs.blockRecheck.Store(false) // never blocked anything on this router
+		return
+	}
 	now := nowMs()
 	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	rep, err := h.fwSync(cctx, rs, cfg.ID, "", "")
+	if err != nil && ctx.Err() != nil && (rep == nil || !rep.Touched) {
+		rs.lastReconcile = time.Time{} // interrupted before any change: the next loop compares at once
+		return
+	}
 	dr := &BlockDrift{At: now, Missing: []string{}, Readded: []string{}, Released: []string{}, Extra: []string{}, Stale: []string{}}
 	var eff effects
 	if err != nil {
@@ -374,12 +386,16 @@ func (h *Hub) reconcileBlocks(ctx context.Context, rs *RState) {
 		for _, k := range rep.Removed {
 			dr.Extra = append(dr.Extra, k[strings.Index(k, ":")+1:])
 		}
+		rs.blockRecheck.Store(false)
 		h.refreshHasBlocks(rs, cfg.ID)
 		var did []string
 		if len(dr.Readded) > 0 {
 			did = append(did, "đã tạo lại cấu hình chặn cho "+strings.Join(dr.Readded, ", "))
 		} else if rep.MovedUp > 0 || rep.FilterOn || rep.RuleSet {
 			did = append(did, "đã sửa lại luật chặn")
+		}
+		if rep.RuleOff {
+			did = append(did, "đã tắt luật chặn cũ không còn dùng")
 		}
 		if len(dr.Extra) > 0 {
 			did = append(did, "đã gỡ mục chặn không có trong danh sách: "+strings.Join(dr.Extra, ", "))
@@ -391,7 +407,7 @@ func (h *Hub) reconcileBlocks(ctx context.Context, rs *RState) {
 			}
 		}
 	}
-	if err == nil {
+	if err == nil && ctx.Err() == nil {
 		h.migrateLegacy(cctx, rs, cfg.ID, now, &eff)
 	}
 	rs.mu.Lock()
@@ -432,7 +448,7 @@ func (h *Hub) migrateLegacy(ctx context.Context, rs *RState, routerID int64, now
 // followTick compares with the router every reconcileEvery while something
 // is blocked (the firewall rule needs no per-IP following).
 func (h *Hub) followTick(ctx context.Context, rs *RState, src Source, force bool) {
-	if !rs.hasBlocks.Load() || time.Since(rs.lastReconcile) < reconcileEvery {
+	if !rs.hasBlocks.Load() && !rs.blockRecheck.Load() || time.Since(rs.lastReconcile) < reconcileEvery {
 		return
 	}
 	defer func() {
@@ -543,7 +559,7 @@ func (h *Hub) UnblockAll(ctx context.Context, routerID int64, by string) (int, e
 	if err := h.st.DeleteAllBlocks(routerID); err != nil {
 		return 0, err
 	}
-	rs.hasBlocks.Store(false)
+	h.refreshHasBlocks(rs, routerID)
 	rs.resetAuto()
 	rs.mu.Lock()
 	rs.drift = nil

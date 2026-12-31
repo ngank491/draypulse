@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,6 +68,17 @@ type fwLayout struct {
 	TurnedOn bool           `json:"turnedOn"` // DrayPulse switched the data filter on
 	Sets     int            `json:"sets"`     // limits of this firmware
 	Rules    int            `json:"rules"`
+	Old      []int          `json:"old,omitempty"`  // earlier start sets that may still hold DrayPulse's rules
+	Past     []int          `json:"past,omitempty"` // every start set used before: an old saved configuration may bring their rules back
+	Low      int            `json:"low,omitempty"`  // lowest IP object index ever used (they are taken from the top down)
+}
+
+// noteObj keeps Low: where to look for objects that came back with an old
+// configuration.
+func (l *fwLayout) noteObj(i int) {
+	if i > 0 && (l.Low == 0 || i < l.Low) {
+		l.Low = i
+	}
 }
 
 // fwKey identifies a block: "mac:AA:BB:…" or "ip:192.168.1.5".
@@ -258,7 +270,7 @@ func (o *bindOps) fw(cmd string) (string, error) {
 	if !strings.HasSuffix(cmd, " -v") && !strings.HasSuffix(cmd, " ?") {
 		o.wrote = true
 	}
-	out, err := o.cli.runHeld(o.ctx, []string{cmd})
+	out, err := o.cli.runHeld(o.cmdCtx(), []string{cmd})
 	if o.trace != nil {
 		o.trace(cmd, out[cmd], err)
 	}
@@ -347,6 +359,7 @@ type FwReport struct {
 	FilterOn  bool // DrayPulse switched the data filter on
 	FilterOff bool
 	RuleSet   bool // the rule was (re)written: missing or switched off before
+	RuleOff   bool // a rule no longer needed was switched off
 	RulePlace string
 	Touched   bool // changes were sent to the router, also when it ended in an error
 }
@@ -368,6 +381,9 @@ func (h *Hub) fwLoad(routerID int64) fwLayout {
 	if l.Objects == nil {
 		l.Objects = map[string]int{}
 	}
+	for _, i := range l.Objects {
+		l.noteObj(i)
+	}
 	return l
 }
 
@@ -378,7 +394,7 @@ func (h *Hub) fwSave(routerID int64, l fwLayout) error {
 // fwLeftovers: DrayPulse has pieces on the router (by its own notes).
 func (h *Hub) fwLeftovers(routerID int64) bool {
 	l := h.fwLoad(routerID)
-	return len(l.Objects) > 0 || l.TurnedOn
+	return len(l.Objects) > 0 || l.TurnedOn || len(l.Old) > 0
 }
 
 // fwApply makes the router block exactly want (and nothing else of
@@ -482,6 +498,35 @@ func (h *Hub) fwApply(o *bindOps, routerID int64, want []string) (*FwReport, err
 		}
 		grps[g] = cur
 	}
+	// DrayPulse's rules in an earlier start set: off before the groups they
+	// use change, or an enabled rule nobody remembers would stay behind. The
+	// set is noted before anything is written to the new one.
+	if lay.Set > 0 && lay.Set != set {
+		lay.Old = append(lay.Old, lay.Set)
+		if !slices.Contains(lay.Past, lay.Set) {
+			lay.Past = append(lay.Past, lay.Set)
+		}
+	}
+	if o.sweep {
+		lay.Old = append(lay.Old, lay.Past...)
+	}
+	slices.Sort(lay.Old)
+	lay.Old = slices.Compact(lay.Old)
+	lay.Old = slices.DeleteFunc(lay.Old, func(s int) bool { return s == set })
+	if lay.Set != set {
+		lay.Set, lay.Rule, lay.Rule2 = set, slots[0], slots[1]
+		if err := h.fwSave(routerID, lay); err != nil {
+			return rep, err
+		}
+	}
+	for len(lay.Old) > 0 {
+		off, err := o.fwRulesOff(lay.Old[0], lay.Rules)
+		rep.RuleOff = rep.RuleOff || off
+		if err != nil {
+			return rep, err
+		}
+		lay.Old = lay.Old[1:]
+	}
 	// 2. switch off a rule no longer needed before its groups shrink
 	for u, slot := range slots {
 		if slot > 0 && u >= need && rules[slot].unit() == u && rules[slot].On {
@@ -491,6 +536,7 @@ func (h *Hub) fwApply(o *bindOps, routerID int64, want []string) (*FwReport, err
 			x := rules[slot]
 			x.On = false
 			rules[slot] = x
+			rep.RuleOff = true
 		}
 	}
 	// 3. objects for new blocks (not in any group yet); repaired in place
@@ -535,6 +581,7 @@ func (h *Hub) fwApply(o *bindOps, routerID int64, want []string) (*FwReport, err
 		// noted before writing: whatever happens next, DrayPulse knows which
 		// object to clear
 		lay.Objects[k] = i
+		lay.noteObj(i)
 		if err := h.fwSave(routerID, lay); err != nil {
 			return rep, err
 		}
@@ -597,6 +644,13 @@ func (h *Hub) fwApply(o *bindOps, routerID int64, want []string) (*FwReport, err
 		}
 		delete(lay.Objects, k)
 		rep.Removed = append(rep.Removed, k)
+	}
+	if o.sweep {
+		names, err := h.fwSweep(o, lay)
+		rep.Removed = append(rep.Removed, names...)
+		if err != nil {
+			return rep, err
+		}
 	}
 	lay.Set, lay.Rule, lay.Rule2 = set, slots[0], slots[1]
 	if len(want) == 0 {
@@ -708,6 +762,64 @@ func (h *Hub) fwApply(o *bindOps, routerID int64, want []string) (*FwReport, err
 		rep.FilterOn = true
 	}
 	return rep, h.fwVerify(o, lay, set, slots, keys)
+}
+
+// fwRulesOff switches off DrayPulse's rules in a set that is no longer the
+// start set, and reads them back.
+func (o *bindOps) fwRulesOff(set, rules int) (changed bool, err error) {
+	for r := 1; r <= rules; r++ {
+		x, err := o.fwRule(set, r)
+		if err != nil {
+			return changed, err
+		}
+		if !x.ours() || !x.On {
+			continue
+		}
+		if _, err := o.fw(fmt.Sprintf("ipf rule %d %d -e 0", set, r)); err != nil {
+			return changed, err
+		}
+		if x, err = o.fwRule(set, r); err != nil {
+			return changed, err
+		}
+		if x.On {
+			return changed, fmt.Errorf("router chưa tắt luật chặn cũ %d-%d", set, r)
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+// fwSweep clears DrayPulse's objects that are not in the layout: a router
+// that restarted with an older saved configuration has them again.
+func (h *Hub) fwSweep(o *bindOps, lay fwLayout) (names []string, err error) {
+	if lay.Low == 0 {
+		return nil, nil
+	}
+	used := map[int]bool{}
+	for _, i := range lay.Objects {
+		used[i] = true
+	}
+	for i := fwObjTop; i >= max(lay.Low, fwObjLow); i-- {
+		if used[i] {
+			continue
+		}
+		cur, err := o.fwObj(i)
+		if err != nil {
+			return names, err
+		}
+		if fwFreeForUs(cur) || !fwObjOurs(cur) {
+			continue
+		}
+		if err := h.fwClearObj(o, i); err != nil {
+			return names, err
+		}
+		names = append(names, cur.Name)
+	}
+	return names, nil
+}
+
+func fwObjOurs(o fwObj) bool {
+	return strings.HasPrefix(o.Name, "DP-") || strings.HasPrefix(o.Name, "DPI")
 }
 
 func fwObjIs(o fwObj, key string) bool {
